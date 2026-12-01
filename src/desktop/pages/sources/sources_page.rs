@@ -18,6 +18,7 @@ use super::delegate::SourcesDelegate;
 use crate::db::list_rule_files;
 use crate::desktop::components::{EmptyState, PageHeader, Pagination, compute_page_window};
 use crate::desktop::model::{AppModel, SourcesFilterStatus};
+use crate::desktop::motion;
 use crate::models::Rule;
 
 /// Sources 页面 entity。
@@ -296,6 +297,31 @@ impl Render for SourcesPage {
             d.page_handle = page_handle;
         });
 
+        let list_fade = motion::fade(
+            (
+                "sources-list",
+                format!(
+                    "{current_status:?}|{}|{total}|{}",
+                    self.current_page,
+                    total > 0
+                ),
+            ),
+            total > 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
+        let empty_fade = motion::fade(
+            (
+                "sources-empty",
+                format!("{current_status:?}|{}", total == 0),
+            ),
+            total == 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
+
         v_flex()
             .size_full()
             .p_6()
@@ -395,6 +421,7 @@ impl Render for SourcesPage {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .opacity(empty_fade.progress)
                     .child(
                         EmptyState::new(IconName::Globe, t!("Sources.empty.title").into())
                             .subtitle(t!("Sources.empty.subtitle").into()),
@@ -409,6 +436,7 @@ impl Render for SourcesPage {
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded_md()
+                    .opacity(list_fade.progress)
                     .child(List::new(&self.list_state).p(px(12.)).size_full())
                     .into_any_element()
             })

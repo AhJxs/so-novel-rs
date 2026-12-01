@@ -15,6 +15,7 @@ use super::summary::{TaskFilter, build_summaries, count_by_status, filter_and_so
 use crate::desktop::components::{EmptyState, PageHeader, Pagination, compute_page_window};
 use crate::desktop::model::AppModel;
 use crate::desktop::model::tasks::DeleteTaskResult;
+use crate::desktop::motion;
 
 pub struct TasksPage {
     model: Entity<AppModel>,
@@ -188,7 +189,7 @@ impl TasksPage {
 }
 
 impl Render for TasksPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // ---- 1. 统计各状态数量（按钮 label 后缀）----
         let counts = count_by_status(self.model.read(cx));
 
@@ -213,6 +214,31 @@ impl Render for TasksPage {
         });
 
         let filter = self.filter;
+        let list_fade = motion::fade(
+            (
+                "tasks-list",
+                format!(
+                    "{}|{}|{total}|{}",
+                    filter.label_key(),
+                    self.current_page,
+                    total > 0
+                ),
+            ),
+            total > 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
+        let empty_fade = motion::fade(
+            (
+                "tasks-empty",
+                format!("{}|{}", filter.label_key(), total == 0),
+            ),
+            total == 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
 
         // ---- 5. 渲染 ----
         v_flex()
@@ -233,6 +259,7 @@ impl Render for TasksPage {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .opacity(empty_fade.progress)
                     .child(
                         EmptyState::new(IconName::Inbox, t!(filter.empty_title_key()).into())
                             .subtitle(t!(filter.empty_subtitle_key()).into()),
@@ -247,6 +274,7 @@ impl Render for TasksPage {
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded_md()
+                    .opacity(list_fade.progress)
                     .child(List::new(&self.list_state).p_3().size_full())
                     .into_any_element()
             })

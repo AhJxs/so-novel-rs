@@ -29,6 +29,7 @@ use crate::desktop::components::{
     EmptyState, PageHeader, Pagination, compute_page_window, form_dialog_footer, truncate,
 };
 use crate::desktop::model::{AppModel, ListCacheKey, PageKind, TocState, filter_signature};
+use crate::desktop::motion;
 use crate::models::{SearchResult, Source};
 
 /// Search 页面 entity。
@@ -607,7 +608,7 @@ impl Render for SearchPage {
         // render 只读：缓存的生产 / 失效在 model observer 里（见 `new`）。
         // 未命中（首帧，或版本刚变但通知还没跑到）就直接用未缓存的结果切片，
         // 绝不在渲染期写 `list_cache`。
-        let (results, running, expected, received, source_status) = {
+        let (results, running, expected, received, source_status, last_keyword) = {
             let model = self.model.read(cx);
             let filter_sig =
                 filter_signature(&[model.search.last_keyword.as_deref().unwrap_or("")]);
@@ -628,6 +629,7 @@ impl Render for SearchPage {
                 model.search.expected,
                 model.search.received,
                 model.search.source_status.clone(),
+                model.search.last_keyword.clone(),
             )
         };
 
@@ -648,6 +650,24 @@ impl Render for SearchPage {
         });
 
         let keyword_empty = self.keyword.read(cx).value().is_empty();
+        let keyword_key = last_keyword.unwrap_or_default();
+        let results_fade = motion::fade(
+            (
+                "search-results",
+                format!("{keyword_key}|{}|{}", self.current_page, total > 0),
+            ),
+            total > 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
+        let empty_fade = motion::fade(
+            ("search-empty", format!("{keyword_key}|{}", total == 0)),
+            total == 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
 
         v_flex()
             .size_full()
@@ -673,14 +693,28 @@ impl Render for SearchPage {
                 cx,
             ))
             .when(!source_status.is_empty(), |this| {
-                this.child(super::toolbar::source_status_row(
-                    &self.model,
-                    source_status.as_slice(),
-                    running,
-                    received,
-                    expected,
+                let fade = motion::fade(
+                    (
+                        "search-source-status",
+                        format!("{keyword_key}|{expected}"),
+                    ),
+                    true,
+                    motion::fast(cx),
+                    window,
                     cx,
-                ))
+                );
+                this.child(
+                    div()
+                        .opacity(fade.progress)
+                        .child(super::toolbar::source_status_row(
+                            &self.model,
+                            source_status.as_slice(),
+                            running,
+                            received,
+                            expected,
+                            cx,
+                        )),
+                )
             })
             .child(if total == 0 {
                 div()
@@ -688,6 +722,7 @@ impl Render for SearchPage {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .opacity(empty_fade.progress)
                     .child(
                         EmptyState::new(IconName::Search, t!("Search.empty.title").into())
                             .subtitle(t!("Search.empty.subtitle").into()),
@@ -702,6 +737,7 @@ impl Render for SearchPage {
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded_md()
+                    .opacity(results_fade.progress)
                     .child(List::new(&self.list_state).p_3().size_full())
                     .into_any_element()
             })

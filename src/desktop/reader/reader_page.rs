@@ -1877,56 +1877,68 @@ impl ReaderPage {
     }
 
     /// 沉浸模式：顶部 8px 热区唤出悬浮工具栏，鼠标移出 1.5 s 后收起。
-    fn render_immersive_overlay(&self, cx: &Context<Self>) -> AnyElement {
-        if !self.toolbar_visible {
-            return div()
-                .id("reader-immersive-hotzone")
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(8.0))
-                .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                    if *hovered {
-                        // 唤出也是一次新的可见期，旧的收起任务一律作废。
+    ///
+    /// 收起动画期间工具栏仍以透明度 0~1 留在树上，热区叠在它上面；
+    /// 透明度归零后才只渲染热区。
+    fn render_immersive_overlay(&self, opacity: f32, cx: &Context<Self>) -> AnyElement {
+        let mut overlay = div().absolute().top_0().left_0().right_0();
+
+        if self.toolbar_visible || opacity > 0.0 {
+            overlay = overlay.child(
+                div()
+                    .id("reader-immersive-toolbar")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .opacity(opacity)
+                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                         this.toolbar_hide_gen = this.toolbar_hide_gen.wrapping_add(1);
-                        this.toolbar_visible = true;
-                        cx.notify();
-                    }
-                }))
-                .into_any_element();
+                        let generation = this.toolbar_hide_gen;
+                        if *hovered {
+                            this.toolbar_visible = true;
+                            cx.notify();
+                        } else if this.immersive {
+                            // 移出后 1.5 s 再收起：从工具栏往正文划时不会闪一下。
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(1500))
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.toolbar_hide_gen == generation && this.immersive {
+                                        this.toolbar_visible = false;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }))
+                    .child(self.render_toolbar(cx)),
+            );
         }
 
-        div()
-            .id("reader-immersive-toolbar")
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                this.toolbar_hide_gen = this.toolbar_hide_gen.wrapping_add(1);
-                let generation = this.toolbar_hide_gen;
-                if *hovered {
-                    this.toolbar_visible = true;
-                    cx.notify();
-                } else if this.immersive {
-                    // 移出后 1.5 s 再收起：从工具栏往正文划时不会闪一下。
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(1500))
-                            .await;
-                        let _ = this.update(cx, |this, cx| {
-                            if this.toolbar_hide_gen == generation && this.immersive {
-                                this.toolbar_visible = false;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .detach();
-                }
-            }))
-            .child(self.render_toolbar(cx))
-            .into_any_element()
+        if !self.toolbar_visible {
+            overlay = overlay.child(
+                div()
+                    .id("reader-immersive-hotzone")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(8.0))
+                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                        if *hovered {
+                            // 唤出也是一次新的可见期，旧的收起任务一律作废。
+                            this.toolbar_hide_gen = this.toolbar_hide_gen.wrapping_add(1);
+                            this.toolbar_visible = true;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+
+        overlay.into_any_element()
     }
 
     /// 全书百分比：(章节下标 + 章内比例) / 章节数。
@@ -2367,15 +2379,18 @@ impl ReaderPage {
     }
 
     /// 正文区域：翻页模式用裁剪视口 + 纵向位移，滚动模式用滚动容器。
-    fn render_body(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    ///
+    /// `opacity` 只做整块淡入，不参与布局：换页 / 排版变化时正文从当前底色里淡出，
+    /// 避免硬切。
+    fn render_body(&mut self, window: &Window, opacity: f32, cx: &Context<Self>) -> AnyElement {
         let width = self.content_width(f32::from(window.viewport_size().width), cx);
         match self.mode {
-            ReadingMode::Page => self.render_page_body(width, cx),
-            ReadingMode::Scroll => self.render_scroll_body(window, width, cx),
+            ReadingMode::Page => self.render_page_body(width, opacity, cx),
+            ReadingMode::Scroll => self.render_scroll_body(window, width, opacity, cx),
         }
     }
 
-    fn render_page_body(&mut self, width: f32, cx: &Context<Self>) -> AnyElement {
+    fn render_page_body(&mut self, width: f32, opacity: f32, cx: &Context<Self>) -> AnyElement {
         let Some((pages, line_height, blocks, pad_top)) = self.page_cache.as_ref().map(|cache| {
             let start = cache.offset.get(self.page_index).copied().unwrap_or(0.0);
             // 用分页时的视口高度算可见块，保证区间一定覆盖当前页；
@@ -2412,6 +2427,7 @@ impl ReaderPage {
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .opacity(opacity)
                 .child(
                     div()
                         .flex_1()
@@ -2459,6 +2475,7 @@ impl ReaderPage {
             .min_h_0()
             .flex()
             .flex_col()
+            .opacity(opacity)
             .bg(colors.background)
             .text_color(colors.foreground)
             .child(
@@ -2517,6 +2534,7 @@ impl ReaderPage {
         &mut self,
         window: &Window,
         width: f32,
+        opacity: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(count) = self
@@ -2623,6 +2641,7 @@ impl ReaderPage {
             .min_h_0()
             .flex()
             .flex_col()
+            .opacity(opacity)
             .bg(colors.background)
             .text_color(colors.foreground)
             .child(
@@ -2770,6 +2789,44 @@ impl Render for ReaderPage {
             self.ensure_pagination(window, cx);
         }
 
+        // 正文淡入：翻页模式按「章 + 页」换 key，滚动模式按排版参数换 key。
+        // 只动 opacity，分页 / 虚拟化的布局与命中区不跟着动画变化。
+        let body_present = matches!(self.load_state, LoadState::Ready);
+        let body_fade = match self.mode {
+            ReadingMode::Page => motion::fade(
+                (
+                    "reader-page",
+                    format!(
+                        "{}|{}|{}|{}",
+                        self.chapter, self.page_index, reader.font_size, reader.line_height
+                    ),
+                ),
+                body_present,
+                motion::fast(cx),
+                window,
+                cx,
+            ),
+            ReadingMode::Scroll => motion::fade(
+                (
+                    "reader-scroll",
+                    format!(
+                        "{}|{}|{}|{}|{}|{}|{}",
+                        reader.font_size,
+                        reader.line_height,
+                        reader.paragraph_spacing,
+                        reader.indent,
+                        reader.font_family,
+                        reader.theme.as_str(),
+                        reader.font_weight
+                    ),
+                ),
+                body_present,
+                motion::fast(cx),
+                window,
+                cx,
+            ),
+        };
+
         let body: AnyElement = match &self.load_state {
             LoadState::Loading => div()
                 .flex_1()
@@ -2788,7 +2845,7 @@ impl Render for ReaderPage {
                 )
                 .into_any_element(),
             LoadState::Error(error) => self.render_error(error, cx).into_any_element(),
-            LoadState::Ready => self.render_body(window, cx),
+            LoadState::Ready => self.render_body(window, body_fade.progress, cx),
         };
         // 抽屉出场：每帧都采样（关着也采），让进度始终从 0 起步、退场不留残值。
         // 抽屉宽度是即时生效的（正文靠 width_changed / restore_pending 恢复滚动位置），
@@ -2809,6 +2866,13 @@ impl Render for ReaderPage {
             cx,
         );
         let fade_more = motion::fade("reader-more", self.more_open, motion::fast(cx), window, cx);
+        let fade_immersive = motion::fade(
+            "reader-immersive",
+            self.immersive && self.toolbar_visible,
+            motion::fast(cx),
+            window,
+            cx,
+        );
 
         let toc = if self.toc_open {
             Some(Self::fade_drawer(fade_toc.progress, self.render_toc(cx)))
@@ -2837,7 +2901,7 @@ impl Render for ReaderPage {
             None
         };
         let overlay = if self.immersive {
-            Some(self.render_immersive_overlay(cx))
+            Some(self.render_immersive_overlay(fade_immersive.progress, cx))
         } else {
             None
         };

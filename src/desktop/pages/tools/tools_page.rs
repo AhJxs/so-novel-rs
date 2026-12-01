@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::transition;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::Progress;
@@ -13,8 +14,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    Render, SharedString, Styled, Window, div, px,
+    AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 use rust_i18n::t;
 use tokio::sync::mpsc;
@@ -22,6 +23,7 @@ use tokio::sync::mpsc;
 use crate::config::{ExportFormat, LangType};
 use crate::desktop::components::PageHeader;
 use crate::desktop::model::AppModel;
+use crate::desktop::motion;
 use crate::tools::{
     StageWeights, ToolProgress, ToolRequest, ToolStage, detect_file_encoding, run_with_progress,
 };
@@ -361,7 +363,7 @@ impl ToolsPage {
     ///
     /// 用 `Button` 承载交互（焦点环、Enter / Space 激活、选中语义），
     /// 内容通过 `ParentElement` 放进按钮内部的 flex 容器；
-    fn render_kind_cards(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_kind_cards(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .gap_3()
             .items_stretch()
@@ -372,12 +374,36 @@ impl ToolsPage {
                 // accent 在多数主题里是中性灰，选中态用 primary 才有明显对比。
                 let highlight = theme.primary;
                 let hover_bg = theme.muted;
-                let border = if selected { highlight } else { theme.border };
-                let icon_color = if selected {
-                    highlight
-                } else {
-                    theme.muted_foreground
-                };
+                let idle_border = theme.border;
+                let muted = theme.muted_foreground;
+                let foreground = theme.foreground;
+                let radius = theme.radius;
+                // 选中态切换时底色 / 描边 / 图标颜色一起渐变，卡片不再硬切。
+                let border = transition(
+                    (("tool-card-border", kind.index() as u64), "color"),
+                    if selected { highlight } else { idle_border },
+                    motion::enter(cx),
+                    window,
+                    cx,
+                );
+                let background = transition(
+                    (("tool-card-bg", kind.index() as u64), "color"),
+                    if selected {
+                        hover_bg
+                    } else {
+                        Hsla { a: 0.0, ..hover_bg }
+                    },
+                    motion::fast(cx),
+                    window,
+                    cx,
+                );
+                let icon_color = transition(
+                    (("tool-card-icon", kind.index() as u64), "color"),
+                    if selected { highlight } else { muted },
+                    motion::fast(cx),
+                    window,
+                    cx,
+                );
                 Button::new(("tool-card", kind.index() as u64))
                     .ghost()
                     .flex_1()
@@ -385,11 +411,11 @@ impl ToolsPage {
                     // 按钮默认有固定高度（h_8），这里改回由卡片内容撑开。
                     .h_auto()
                     .p_3()
-                    .rounded(theme.radius)
+                    .rounded(radius)
                     .border_1()
                     .border_color(border)
-                    .text_color(theme.foreground)
-                    .when(selected, |card| card.bg(hover_bg))
+                    .bg(background)
+                    .text_color(foreground)
                     .cursor_pointer()
                     .accessibility_label(t!(kind.label_key()).to_string())
                     .selected(selected)
@@ -428,7 +454,7 @@ impl ToolsPage {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(muted)
                                     // Button 的内容容器默认 nowrap；说明文字保持可换行。
                                     .whitespace_normal()
                                     .child(t!(kind.description_key()).to_string()),
@@ -771,7 +797,14 @@ impl ToolsPage {
 }
 
 impl Render for ToolsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let form_fade = motion::fade(
+            (("tools-form", self.kind.index() as u64), "fade"),
+            true,
+            motion::fast(cx),
+            window,
+            cx,
+        );
         v_flex()
             .size_full()
             .gap_4()
@@ -797,8 +830,13 @@ impl Render for ToolsPage {
                             .gap_5()
                             .px_6()
                             .pb_6()
-                            .child(self.render_kind_cards(cx))
-                            .child(self.render_form(cx)),
+                            .child(self.render_kind_cards(window, cx))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .opacity(form_fade.progress)
+                                    .child(self.render_form(cx)),
+                            ),
                     ),
             )
     }

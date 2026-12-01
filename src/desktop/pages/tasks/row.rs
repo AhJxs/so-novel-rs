@@ -163,7 +163,10 @@ pub(super) fn render(task: &TaskSummary, page: &Entity<TasksPage>, cx: &App) -> 
                         .justify_between()
                         .gap_2()
                         .child(title_line)
-                        .child(StatusBadge::new(status, status_label)),
+                        .child(
+                            StatusBadge::new(status, status_label)
+                                .animated(("task-status", task.id)),
+                        ),
                 )
                 // 进度条 + 章节信息：进度条始终显示（失败 / 取消保留当前进度），
                 // 章节信息在左、开始时间在右，进度条在下方整行。

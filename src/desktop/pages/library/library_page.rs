@@ -27,6 +27,7 @@ use rust_i18n::t;
 use super::card::{BookCard, CardData, MenuBuilder};
 use crate::desktop::components::{EmptyState, PageHeader};
 use crate::desktop::model::AppModel;
+use crate::desktop::motion;
 use crate::library::{ShelfQuery, ShelfSort, ShelfStatusFilter, absolute_dir, visible_books};
 use crate::utils::system;
 
@@ -389,7 +390,7 @@ impl LibraryPage {
     }
 
     /// 空态：整库为空 → 「扫描下载目录 + 导入本地文件」；筛选无结果 → 「导入 + 清除筛选」。
-    fn render_empty(has_books: bool, cx: &Context<Self>) -> AnyElement {
+    fn render_empty(has_books: bool, opacity: f32, cx: &Context<Self>) -> AnyElement {
         let empty = if has_books {
             EmptyState::new(IconName::Search, t!("Library.empty_filtered_title").into())
                 .subtitle(t!("Library.empty_filtered_subtitle").into())
@@ -403,6 +404,7 @@ impl LibraryPage {
             .flex_col()
             .items_center()
             .justify_center()
+            .opacity(opacity)
             .gap_3()
             .px_6()
             .child(empty)
@@ -583,6 +585,7 @@ impl LibraryPage {
         cards: &[CardData],
         total: usize,
         grid_focused: bool,
+        opacity: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let more = total > cards.len();
@@ -645,6 +648,7 @@ impl LibraryPage {
             .flex_1()
             .min_h_0()
             .w_full()
+            .opacity(opacity)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(grid)
@@ -720,15 +724,33 @@ impl Render for LibraryPage {
             (cards, total)
         };
 
+        let grid_fade = motion::fade(
+            (
+                "library-grid",
+                format!("{sort:?}|{status:?}|{favorite_only}|{}", total > 0),
+            ),
+            total > 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
+        let empty_fade = motion::fade(
+            ("library-empty", format!("{has_books}|{}", total == 0)),
+            total == 0,
+            motion::fast(cx),
+            window,
+            cx,
+        );
+
         let body: AnyElement = if total == 0 {
-            Self::render_empty(has_books, cx)
+            Self::render_empty(has_books, empty_fade.progress, cx)
         } else {
             let shown = &cards[..limit.min(cards.len())];
             // 焦点环只在键盘操作时画（`:focus-visible` 语义）：鼠标点卡片虽然也会让网格
             // 拿到焦点，但那一下不该闪一个框；用方向键 / Tab 进来时 `last_input_was_keyboard`
             // 为真，环照常显示。
             let grid_focused = self.focus.is_focused(window) && window.last_input_was_keyboard();
-            self.render_grid(shown, total, grid_focused, cx)
+            self.render_grid(shown, total, grid_focused, grid_fade.progress, cx)
         };
 
         v_flex()

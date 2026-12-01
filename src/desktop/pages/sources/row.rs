@@ -91,6 +91,7 @@ pub(super) fn render(
                 |h| (health_status_kind_from(h.classify()), h.label()),
             );
             StatusBadge::new(badge_kind, label.into())
+                .animated(("source-health", index as u64))
         }))
         // ---- 启用开关 ----
         .child({
