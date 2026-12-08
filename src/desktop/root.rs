@@ -161,12 +161,18 @@ impl RootView {
             });
             return;
         };
-        // 文件丢了 / 格式读不了：按 spec 5.2 打开书籍信息（含重新定位入口），
-        // 而不是开一个注定失败的阅读器、或只弹一条 toast。
+        // 文件丢了 / 格式读不了：正常入口已经在 `LibraryPage::open_book` 里拦截并
+        // 打开书籍信息弹窗（含重新定位）。这里是防御性兜底，**不能**反向调用
+        // `library_page.update(...)` —— `open_reader` 通常在本页 listener 内被调用，
+        // 此时 LibraryPage 仍处于 GPUI lease 中，二次 update 会 panic 并 abort。
         if book.missing || !book.format.is_readable() {
-            self.library_page.update(cx, |page, cx| {
-                page.open_info_dialog(book_id, window, cx);
-            });
+            let message = if book.missing {
+                t!("Library.card.missing").to_string()
+            } else {
+                t!("Library.status.unsupported").to_string()
+            };
+            self.model
+                .update(cx, |model, _cx| model.push_warning(message));
             return;
         }
         let model = self.model.clone();
