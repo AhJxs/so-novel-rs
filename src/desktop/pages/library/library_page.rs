@@ -120,8 +120,23 @@ impl LibraryPage {
 
     /// 打开一本书；没有注入回调（理论上不会发生）时静默忽略。
     ///
+    /// 文件缺失 / 格式不可读时由本页直接给出信息弹窗，**不**交给 `open_reader`
+    /// 回调再反向更新本页：调用方通常是本页自己的点击 / 键盘 listener，此时
+    /// `LibraryPage` 正被 GPUI lease，反向 `update` 会 panic
+    /// （"cannot update ... while it is already being updated"）。
+    ///
     /// `pub(super)`：Task 17 的 `dialogs` 子模块里的「继续阅读」也要调它。
-    pub(super) fn open_book(&self, book_id: &str, window: &mut Window, cx: &mut App) {
+    pub(super) fn open_book(&self, book_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(book) = self.model.read(cx).book_snapshot(book_id) else {
+            self.model.update(cx, |model, _cx| {
+                model.push_error(t!("Library.error.book_not_found").to_string());
+            });
+            return;
+        };
+        if book.missing || !book.format.is_readable() {
+            self.open_info_dialog(book_id, window, cx);
+            return;
+        }
         if let Some(open) = self.open_reader.as_ref() {
             open(book_id, window, cx);
         }
