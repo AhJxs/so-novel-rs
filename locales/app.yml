@@ -2012,6 +2012,11 @@ Sources:
       en: Proxy
       zh-CN: 代理
       zh-TW: 代理
+    # 自动降权标记（连续失败 / 分数过低）。
+    downweighted:
+      en: "Low"
+      zh-CN: "降权"
+      zh-TW: "降權"
   # 导入 JSON 后的反馈 toast。
   # %{filename} 导入的文件名。
   import:
@@ -2069,6 +2074,21 @@ Search:
       en: "All sources"
       zh-CN: "聚合搜索"
       zh-TW: "聚合搜尋"
+    # 自动降权后挂在源名后的提示。
+    downweighted:
+      en: "low weight"
+      zh-CN: "降权"
+      zh-TW: "降權"
+  # 关键词输入框的历史下拉（标题 + 清空按钮）。
+  history:
+    label:
+      en: "Recent searches"
+      zh-CN: 最近搜索
+      zh-TW: 最近搜尋
+    clear:
+      en: Clear
+      zh-CN: 清空
+      zh-TW: 清空
   action:
     # 工具栏右侧搜索按钮
     search:

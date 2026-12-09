@@ -1,6 +1,6 @@
 //! `AppModel` 持久化方法 (`save_sources_config` / `persist_settings` / `persist_tasks`)。
 //!
-//! 书源选择与下载任务写进运行数据存储（`~/.sonovel/state`），`config.toml` 仍是文件。
+//! 书源选择、搜索历史与下载任务写进运行数据存储（`~/.sonovel/state`），`config.toml` 仍是文件。
 //! 存储常驻打开、单次提交约亚毫秒级，所以两者都在 UI 线程同步写，返回即已 fsync。
 
 use super::AppModel;
@@ -26,6 +26,29 @@ impl AppModel {
         };
         if let Err(error) = self.state.put(crate::db::KEY_SOURCES, &bytes) {
             tracing::warn!("保存书源配置失败: {error:#}");
+        }
+    }
+
+    /// 把搜索历史写回运行数据；失败仅记日志。
+    ///
+    /// 加载时 blob 损坏（原文已备份）则本次运行拒写，只告警一次。
+    pub fn save_search_history(&mut self) {
+        if self.search_history_readonly {
+            if !self.search_history_readonly_warned {
+                self.search_history_readonly_warned = true;
+                tracing::warn!("搜索历史数据加载时已损坏（原文已备份），本次运行不再覆盖写入");
+            }
+            return;
+        }
+        let bytes = match self.search_history.to_json() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!("序列化搜索历史失败: {error:#}");
+                return;
+            }
+        };
+        if let Err(error) = self.state.put(crate::db::KEY_SEARCH, &bytes) {
+            tracing::warn!("保存搜索历史失败: {error:#}");
         }
     }
 

@@ -12,7 +12,7 @@ use crate::config::{AppConfig, ConfigPaths};
 use crate::core::DownloadTask;
 use crate::core::bootstrap::load_context;
 use crate::db::{
-    KEY_SOURCES, KEY_TASKS, LoadedTasks, SourcesConfig, StateOpenError, StateStore,
+    KEY_SOURCES, KEY_TASKS, LoadedTasks, SearchHistory, SourcesConfig, StateOpenError, StateStore,
     load_tasks_from_bytes,
 };
 use crate::http::{HttpClients, SystemProxy, detect_system_proxy};
@@ -34,8 +34,10 @@ pub struct AppModel {
     /// 书源加载失败的原因；成功时为 `None`。
     pub(crate) rule_load_error: Option<String>,
 
-    /// 书源配置：活跃文件选择 + 禁用列表。
+    /// 书源配置：活跃文件选择 + 禁用列表 + 自动降权权重。
     pub(crate) sources_config: SourcesConfig,
+    /// 搜索历史（最新在前），跨重启保留。
+    pub(crate) search_history: SearchHistory,
     /// 运行数据存储（书架 / 下载任务 / 书源选择）。
     pub(crate) state: StateStore,
     /// 后台抓取共用的 Tokio 运行时。
@@ -62,12 +64,16 @@ pub struct AppModel {
     pub(super) tasks_readonly: bool,
     /// 加载时 `state:sources` 解析失败（原文已备份）：本次运行不再覆盖写。
     pub(super) sources_readonly: bool,
+    /// 加载时 `state:search` 解析失败（原文已备份）：本次运行不再覆盖写。
+    pub(super) search_history_readonly: bool,
     /// `config.toml` 损坏且备份失败：本次运行拒绝写配置，避免覆盖用户原文。
     pub(super) config_readonly: bool,
     /// 只读告警是否已发过，避免每次落盘都刷日志。
     pub(super) tasks_readonly_warned: bool,
     /// 只读告警是否已发过，避免每次落盘都刷日志。
     pub(super) sources_readonly_warned: bool,
+    /// 只读告警是否已发过，避免每次落盘都刷日志。
+    pub(super) search_history_readonly_warned: bool,
     /// 配置只读告警是否已发过，避免自动保存时刷屏。
     pub(super) config_readonly_warned: bool,
 
@@ -126,6 +132,8 @@ impl AppModel {
         // 2. 书源选择要先于规则加载：规则目录按活跃书源文件解析。
         let (sources_config, sources_readonly) =
             load_sources_config(&state, snapshot.sources.as_deref());
+        let (search_history, search_history_readonly) =
+            load_search_history(&state, snapshot.search.as_deref());
         if snapshot.sources.is_none() {
             // 首次运行：把默认选择写进存储（顺带写入 schema 版本）。
             match sources_config.to_json() {
@@ -177,6 +185,7 @@ impl AppModel {
             rules,
             rule_load_error: None,
             sources_config,
+            search_history,
             state,
             runtime,
             http,
@@ -186,9 +195,11 @@ impl AppModel {
             next_task_id,
             tasks_readonly,
             sources_readonly,
+            search_history_readonly,
             config_readonly,
             tasks_readonly_warned: false,
             sources_readonly_warned: false,
+            search_history_readonly_warned: false,
             config_readonly_warned: false,
             library: LibraryState::new(library_store),
             sources_state: SourcesState::default(),
@@ -287,6 +298,21 @@ fn load_sources_config(state: &StateStore, bytes: Option<&[u8]>) -> (SourcesConf
     }
 }
 
+/// 读取搜索历史。解析失败时先备份原文，再回落空历史 + 本次运行拒写。
+fn load_search_history(state: &StateStore, bytes: Option<&[u8]>) -> (SearchHistory, bool) {
+    let Some(bytes) = bytes else {
+        return (SearchHistory::default(), false);
+    };
+    match serde_json::from_slice(bytes) {
+        Ok(history) => (history, false),
+        Err(error) => {
+            tracing::warn!("搜索历史数据解析失败，本次运行不再覆盖写入: {error}");
+            backup_corrupt(state, "search", bytes);
+            (SearchHistory::default(), true)
+        }
+    }
+}
+
 /// 读取下载任务。解析失败时先备份原文，再回落空表 + 本次运行拒写 tasks。
 fn load_tasks(state: &StateStore, bytes: Option<&[u8]>) -> (LoadedTasks, Option<Vec<u8>>, bool) {
     if let Some(bytes) = bytes
@@ -361,16 +387,40 @@ mod tests {
     #[test]
     fn valid_sources_blob_parses_and_is_writable() {
         let (_dir, state) = temp_state();
-        let bytes = SourcesConfig {
+        let mut config = SourcesConfig {
             active_file: "cloudflare.json".to_string(),
             ..SourcesConfig::default()
-        }
-        .to_json()
-        .unwrap();
+        };
+        config.record_search_outcome("https://example.com", false);
+        let bytes = config.to_json().unwrap();
 
         let (config, readonly) = load_sources_config(&state, Some(&bytes));
         assert!(!readonly);
         assert_eq!(config.active_file, "cloudflare.json");
+        assert_eq!(config.quality_score("https://example.com"), -40);
+        state.close();
+    }
+
+    #[test]
+    fn corrupt_search_history_is_backed_up_and_readonly() {
+        let (dir, state) = temp_state();
+        let (history, readonly) = load_search_history(&state, Some(b"{ not json"));
+
+        assert!(readonly, "解析失败应标记本次运行拒写");
+        assert_eq!(history.keywords().len(), 0);
+        let backups = backups(dir.path(), "search");
+        assert_eq!(backups.len(), 1, "原文必须留一份备份");
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), b"{ not json");
+        state.close();
+    }
+
+    #[test]
+    fn valid_search_history_loads_without_readonly() {
+        let (_dir, state) = temp_state();
+        let bytes = SearchHistory::default().to_json().unwrap();
+        let (history, readonly) = load_search_history(&state, Some(&bytes));
+        assert!(!readonly);
+        assert_eq!(history.keywords().len(), 0);
         state.close();
     }
 

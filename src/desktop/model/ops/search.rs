@@ -1,5 +1,6 @@
 //! 搜索相关业务方法: `spawn_search` / `select_search_result`。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -9,13 +10,15 @@ use super::super::events::WakeupHandle;
 use super::super::search_state::{DetailEvent, DetailState, SourceSearchEvent, SourceStatus};
 use super::super::trace::{TraceId, sub};
 use crate::config::AppConfig;
-use crate::core::{config_helpers, search as core_search};
+use crate::core::{config_helpers, search as core_search, sources as core_sources};
+use crate::db::SourceQuality;
 use crate::http::HttpClients;
 use crate::models::{BookDetail, Rule};
 
 /// 派聚合搜索任务。返回是否成功派发。
 pub fn spawn_search(
     rules: &[Arc<Rule>],
+    quality: &HashMap<String, SourceQuality>,
     config: &AppConfig,
     http: &HttpClients,
     runtime: &tokio::runtime::Runtime,
@@ -38,7 +41,7 @@ pub fn spawn_search(
     search.received = 0;
     search.selected = None;
 
-    let target_sources = core_search::select_sources(rules, config, search.source_id);
+    let target_sources = core_search::select_sources(rules, config, search.source_id, quality);
 
     if target_sources.is_empty() {
         search.last_error = Some("没有可用的书源（请在 [书源管理] 检查规则文件）".to_string());
@@ -56,6 +59,18 @@ pub fn spawn_search(
             .map(|s| (s.rule.id, s.rule.name.clone(), SourceStatus::Pending))
             .collect(),
     );
+    search.pending_source_outcomes.clear();
+    search.source_rank = target_sources
+        .iter()
+        .map(|source| {
+            (
+                source.rule.id,
+                quality
+                    .get(&core_sources::rule_key(&source.rule))
+                    .map_or(0, |entry| entry.score),
+            )
+        })
+        .collect();
     search.expected = target_sources.len();
     search.running = true;
     search.filter_after_done = config.source.search_filter;

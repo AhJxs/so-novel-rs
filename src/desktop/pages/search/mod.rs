@@ -4,6 +4,7 @@
 
 mod delegate;
 mod detail_dialog;
+mod history_delegate;
 mod range_dialog;
 mod result_row;
 mod search_page;

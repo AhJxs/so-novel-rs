@@ -23,6 +23,7 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::delegate::SearchDelegate;
+use super::history_delegate::SearchHistoryDelegate;
 use super::range_dialog::clamp_range_value;
 use super::source_select::SourceSelectItem;
 use crate::desktop::components::{
@@ -40,13 +41,15 @@ pub struct SearchPage {
     keyword: Entity<InputState>,
     source_state: Entity<SelectState<SearchableVec<SourceSelectItem>>>,
     list_state: Entity<ListState<SearchDelegate>>,
+    /// 关键词输入框的历史下拉，由 `Input::list` 挂到输入框上。
+    history_state: Entity<ListState<SearchHistoryDelegate>>,
 
     /// UI-only，每次关键词或过滤变化时重置为 0。
     current_page: usize,
 
-    /// 书源下拉 items 的上一次快照（值为 "all" / "rule:{id}"）。`SelectState` 不会自动
-    /// 重读 `model.rules`，所以由 render 比对快照重建 items；observer 拿不到 Window。
-    last_source_items: Vec<SharedString>,
+    /// 书源下拉 items 的上一次快照（value = "all" / "rule:{id}"，title 用于检测降权标记变化）。
+    /// `SelectState` 不会自动重读 `model.rules`，所以由 render 比对快照重建 items；observer 拿不到 Window。
+    last_source_items: Vec<(SharedString, SharedString)>,
 
     /// 封面解码缓存：`cover://` URI → `RenderImage`；缓存才能避免每帧重解码 + 重传纹理
     /// （`RenderImage::new` 每次新 id）。`None` = 解码失败也存；必须限容（含完整像素）。
@@ -103,8 +106,10 @@ impl SearchPage {
         .detach();
 
         let page_handle = cx.entity();
-        let delegate = SearchDelegate::new(page_handle);
+        let delegate = SearchDelegate::new(page_handle.clone());
         let list_state = cx.new(|cx| ListState::new(delegate, window, cx));
+        let history_state =
+            cx.new(|cx| ListState::new(SearchHistoryDelegate::new(page_handle), window, cx));
 
         // list_cache 的生产与失效都放在 model 通知里（非渲染路径）：`results_version`
         // 变化时先淘汰本页旧版本键，再写入当前版本的全表快照。这样流式搜索不会把
@@ -237,6 +242,7 @@ impl SearchPage {
             keyword,
             source_state,
             list_state,
+            history_state,
             current_page: 0,
             last_source_items: Vec::new(),
             cover_images: LruCache::new(COVER_IMAGES_CAPACITY),
@@ -269,6 +275,35 @@ impl SearchPage {
         cx.notify();
     }
 
+    /// 下拉里选中一条历史：写回输入框并立即搜索。
+    ///
+    /// `set_value` 会触发 `InputEvent::Change`，但这里同步写一次 model，保证
+    /// `run_search` 读到的就是该关键词，不依赖事件派发顺序。
+    pub(super) fn run_history_search(
+        &mut self,
+        keyword: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keyword.update(cx, |state, cx| {
+            state.set_value(keyword.clone(), window, cx);
+        });
+        self.model.update(cx, |model, _cx| {
+            model.search.keyword = keyword;
+        });
+        self.run_search(window, cx);
+    }
+
+    /// 清空搜索历史（下拉标题行的「清空」按钮）。
+    ///
+    /// 模型负责持久化；下拉列表的缓存行由 delegate 自己清，两边都在这里收口，
+    /// 保证清空后下拉立即消失而不是留下过期行。
+    pub(super) fn clear_search_history(&self, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, _cx| model.clear_search_history());
+        cx.notify();
+    }
+
     /// 当前选章 Dialog 的 target 在 `toc.entries` 里 Loaded 的章节数。未拉到 / 失败 → `None`。
     pub(super) fn current_range_chapters_len(&self, cx: &App) -> Option<u32> {
         let t = self.range_target.as_ref()?;
@@ -287,11 +322,9 @@ impl SearchPage {
     /// stale `source_id` 会派发空列表。
     fn sync_source_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let aggregate_title = t!("Search.source.aggregate").into();
-        let mut items: Vec<SourceSelectItem> = vec![SourceSelectItem {
-            value: SharedString::from("all"),
-            title: aggregate_title,
-        }];
-        for r in &self.model.read(cx).rules {
+        let model = self.model.read(cx);
+        let mut entries: Vec<(bool, SourceSelectItem)> = Vec::new();
+        for r in &model.rules {
             if !r.is_search_enabled() {
                 continue;
             }
@@ -301,14 +334,37 @@ impl SearchPage {
             } else {
                 SharedString::from(truncate(&r.name, 30))
             };
-            items.push(SourceSelectItem {
-                value: SharedString::from(format!("rule:{}", r.id)),
-                title: name_disp,
-            });
+            let quality = model.sources_config.quality_for(&r.url);
+            let downweighted = quality.is_some_and(crate::db::SourceQuality::is_downweighted);
+            let title = if downweighted {
+                SharedString::from(format!(
+                    "{} · {}",
+                    name_disp,
+                    t!("Search.source.downweighted")
+                ))
+            } else {
+                name_disp
+            };
+            entries.push((
+                downweighted,
+                SourceSelectItem {
+                    value: SharedString::from(format!("rule:{}", r.id)),
+                    title,
+                },
+            ));
         }
-        // 用规则 id 升序排，保证顺序稳定。
-        items.sort_by(|a, b| a.value.cmp(&b.value));
-        let snapshot: Vec<SharedString> = items.iter().map(|it| it.value.clone()).collect();
+        // 只按「是否降权」分组：健康源在前，低权源沉底；组内按 value 稳定，
+        // 避免搜索过程中分数每次变化都把下拉顺序抖一遍。
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.value.cmp(&b.1.value)));
+        let mut items: Vec<SourceSelectItem> = vec![SourceSelectItem {
+            value: SharedString::from("all"),
+            title: aggregate_title,
+        }];
+        items.extend(entries.into_iter().map(|(_, item)| item));
+        let snapshot: Vec<(SharedString, SharedString)> = items
+            .iter()
+            .map(|item| (item.value.clone(), item.title.clone()))
+            .collect();
 
         if snapshot == self.last_source_items {
             return;
@@ -687,6 +743,7 @@ impl Render for SearchPage {
             )
             .child(super::toolbar::toolbar_row(
                 &self.keyword,
+                &self.history_state,
                 &self.source_state,
                 running,
                 keyword_empty,

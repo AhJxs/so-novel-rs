@@ -10,6 +10,7 @@ use rust_i18n::t;
 
 use super::SourcesPage;
 use crate::crawler::health::{HealthStatus, SourceHealth};
+use crate::db::SourceQuality;
 use crate::desktop::components::{StatusBadge, StatusKind, truncate};
 use crate::models::Rule;
 
@@ -17,6 +18,7 @@ pub(super) fn render(
     index: usize,
     rule: &Rule,
     health: Option<&SourceHealth>,
+    quality: Option<&SourceQuality>,
     page: Entity<SourcesPage>,
     cx: &App,
 ) -> impl IntoElement {
@@ -27,6 +29,7 @@ pub(super) fn render(
         SharedString::from(rule.language.to_uppercase())
     };
     let need_proxy = rule.need_proxy;
+    let downweighted = quality.filter(|quality| quality.is_downweighted());
 
     h_flex()
         .px_2()
@@ -60,6 +63,13 @@ pub(super) fn render(
                             .child(Tag::secondary().small().child(lang_display))
                             .when(need_proxy, |d| {
                                 d.child(Tag::secondary().small().child(t!("Sources.tag.proxy")))
+                            })
+                            .when_some(downweighted, |d, quality| {
+                                d.child(Tag::warning().small().child(format!(
+                                    "{} {}",
+                                    t!("Sources.tag.downweighted"),
+                                    quality.score
+                                )))
                             }),
                     ),
             ),

@@ -15,14 +15,27 @@ impl AppModel {
     /// }
     /// ```
     pub fn spawn_search(&mut self) -> bool {
-        ops::spawn_search(
+        let started = ops::spawn_search(
             &self.rules,
+            &self.sources_config.quality,
             &self.config,
             &self.http,
             self.runtime,
             &self.wakeup,
             &mut self.search,
-        )
+        );
+        if started {
+            let keyword = self.search.keyword.clone();
+            self.search_history.record(&keyword);
+            self.save_search_history();
+        }
+        started
+    }
+
+    /// 清空搜索历史并立即落盘。
+    pub fn clear_search_history(&mut self) {
+        self.search_history.clear();
+        self.save_search_history();
     }
 
     /// 选中某条搜索结果; 如果之前没拉过详情就 spawn 一次。

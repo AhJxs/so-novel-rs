@@ -38,6 +38,11 @@ pub struct SearchState {
     /// 各源搜索状态 (true = 跑完), 让 UI 显示哪个源还在等。
     /// 用 `Arc` 快照：渲染时整体 clone 只是 refcount bump，drain 时 `make_mut` 写回。
     pub source_status: Arc<Vec<(i32, String, SourceStatus)>>,
+    /// 本次搜索的源权重分（取自书源自动降权历史）；结果完成时按它稳定排序。
+    pub source_rank: HashMap<i32, i32>,
+    /// 本轮已经回传、但还没写进 `SourcesConfig` 的源成败。
+    /// `events::drain` 每轮取走并应用到持久化状态，搜索结束时统一落盘一次。
+    pub pending_source_outcomes: Vec<(i32, bool)>,
     /// 是否有搜索正在进行。
     pub running: bool,
     /// 最近一次搜索的整体错误。
@@ -88,6 +93,8 @@ impl Default for SearchState {
             results: Vec::new(),
             results_version: 0,
             source_status: Arc::new(Vec::new()),
+            source_rank: HashMap::new(),
+            pending_source_outcomes: Vec::new(),
             running: false,
             last_error: None,
             rx: None,
@@ -192,6 +199,8 @@ impl SearchState {
         let _ = try_drain_all(&mut self.rx, |ev: SourceSearchEvent| {
             any = true;
             self.received += 1;
+            let success = ev.result.is_ok();
+            self.pending_source_outcomes.push((ev.source_id, success));
             let status = match ev.result {
                 Ok(list) => {
                     let n = list.len();
@@ -217,6 +226,9 @@ impl SearchState {
         if self.received >= self.expected && self.expected > 0 {
             self.running = false;
             self.rx = None;
+            // 先按源权重排一次，再走相关性过滤：`filter_sort` 同分时按原顺序
+            // 兜底，这一步让低权重源在同等相关度下自然靠后。
+            self.sort_results_by_source_rank();
             if self.filter_after_done
                 && let Some(kw) = self.last_keyword.as_deref()
             {
@@ -237,6 +249,21 @@ impl SearchState {
             self.results_version = self.results_version.wrapping_add(1);
         }
         any
+    }
+
+    /// 按本次搜索的源权重稳定降序排列结果；同源内部保持到达顺序。
+    fn sort_results_by_source_rank(&mut self) {
+        if self.results.is_empty() {
+            return;
+        }
+        self.results.sort_by_key(|result| {
+            std::cmp::Reverse(
+                self.source_rank
+                    .get(&result.source_id)
+                    .copied()
+                    .unwrap_or(0),
+            )
+        });
     }
 
     /// 排空详情后台通道。

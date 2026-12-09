@@ -63,6 +63,21 @@ pub fn drain(model: &mut AppModel) -> bool {
     // 1. 搜索（单源完成 / 详情 / 封面 / TOC 全部走 search.drain）。
     any |= model.search.drain();
 
+    // 1b. 把本轮各源成败写进书源权重；一轮搜索结束后统一落盘一次。
+    let outcomes = std::mem::take(&mut model.search.pending_source_outcomes);
+    if !outcomes.is_empty() {
+        for (source_id, success) in outcomes {
+            let Some(rule) = model.rules.iter().find(|rule| rule.id == source_id) else {
+                continue;
+            };
+            let key = crate::core::sources::rule_key(rule);
+            model.sources_config.record_search_outcome(&key, success);
+        }
+        if !model.search.running {
+            model.save_sources_config();
+        }
+    }
+
     // 2. 详情返回 cover_url → 派发封面下载。drain_detail 期间只会 push 到
     //    `pending_cover_prefetch`; 此处统一取出 spawn。
     let to_fetch = std::mem::take(&mut model.search.pending_cover_prefetch);

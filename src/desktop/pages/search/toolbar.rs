@@ -4,6 +4,7 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::list::ListState;
 use gpui_kit::component::select::{SearchableVec, Select, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
@@ -12,12 +13,17 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, Context, Entity, IntoElement, ParentElement, Styled, div, px};
 use rust_i18n::t;
 
+use super::history_delegate::SearchHistoryDelegate;
 use super::source_select::SourceSelectItem;
 use crate::desktop::model::{AppModel, SourceStatus};
 
-/// 输入行：关键词 Input + "书源" label + Select + 搜索 Button。
+/// 输入行：关键词 Input（挂历史下拉）+ "书源" label + Select + 搜索 Button。
+///
+/// 搜索历史由 `Input::list` 挂在关键词输入框下，输入时自动按内容过滤弹出，
+/// 不再占用工具栏下方的独立行。
 pub(super) fn toolbar_row(
     keyword: &Entity<InputState>,
+    history_state: &Entity<ListState<SearchHistoryDelegate>>,
     source_state: &Entity<SelectState<SearchableVec<SourceSelectItem>>>,
     running: bool,
     keyword_empty: bool,
@@ -27,7 +33,7 @@ pub(super) fn toolbar_row(
         .gap_3()
         .items_center()
         .child(
-            Input::new(keyword).w(px(320.0)).prefix(
+            Input::new(keyword).list(history_state).w(px(320.0)).prefix(
                 Icon::new(IconName::Search)
                     .small()
                     .text_color(cx.theme().muted_foreground),

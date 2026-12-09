@@ -9,11 +9,13 @@ use gpui_kit::{App, Context, Entity, ParentElement, Styled, Window, px};
 
 use super::{SourcesPage, row};
 use crate::crawler::health::SourceHealth;
+use crate::db::SourceQuality;
 use crate::models::Rule;
 
 pub(super) struct SourcesDelegate {
     pub(super) page_items: Vec<(usize, Arc<Rule>)>,
     pub(super) health: Arc<HashMap<i32, SourceHealth>>,
+    pub(super) quality: Arc<HashMap<String, SourceQuality>>,
     pub(super) selected_index: Option<IndexPath>,
     pub(super) page_handle: Entity<SourcesPage>,
 }
@@ -23,6 +25,7 @@ impl SourcesDelegate {
         Self {
             page_items: Vec::new(),
             health: Arc::new(HashMap::new()),
+            quality: Arc::new(HashMap::new()),
             selected_index: None,
             page_handle,
         }
@@ -45,6 +48,10 @@ impl ListDelegate for SourcesDelegate {
         // 借用当前页条目即可 —— 渲染只读，不复制规则。
         let (global_index, rule) = self.page_items.get(ix.row)?;
         let health_status = self.health.get(&rule.id).cloned();
+        let quality = self
+            .quality
+            .get(&crate::core::sources::rule_key(rule))
+            .cloned();
         Some(
             ListItem::new(ix)
                 .selected(Some(ix) == self.selected_index)
@@ -54,6 +61,7 @@ impl ListDelegate for SourcesDelegate {
                     *global_index,
                     rule,
                     health_status.as_ref(),
+                    quality.as_ref(),
                     self.page_handle.clone(),
                     &*cx,
                 )),

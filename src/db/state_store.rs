@@ -1,6 +1,6 @@
 //! 运行数据的嵌入式 KV 存储（SurrealKV）。
 //!
-//! 书架 / 下载任务 / 书源选择状态从三份 JSON 文件收进一个 `SurrealKV` 库（`~/.sonovel/state`）。
+//! 书架 / 下载任务 / 书源选择 / 搜索历史从 JSON 文件收进一个 `SurrealKV` 库（`~/.sonovel/state`）。
 //! 每个域是一个整块 JSON blob，一次事务只写一个键，带 `meta:schema_version` 做升级闸门。
 //!
 //! **单实例**：库在应用启动时打开并保持到退出；第二个实例打不开目录锁，启动即提示
@@ -23,6 +23,8 @@ pub const KEY_LIBRARY: &[u8] = b"state:library";
 pub const KEY_TASKS: &[u8] = b"state:tasks";
 /// 键：书源选择 JSON blob。
 pub const KEY_SOURCES: &[u8] = b"state:sources";
+/// 键：搜索历史 JSON blob。
+pub const KEY_SEARCH: &[u8] = b"state:search";
 
 /// 打开时目录被别的实例占着：调用方应提示「应用已在运行」。
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +59,8 @@ pub struct StateSnapshot {
     pub tasks: Option<Vec<u8>>,
     /// 书源选择 JSON。
     pub sources: Option<Vec<u8>>,
+    /// 搜索历史 JSON。
+    pub search: Option<Vec<u8>>,
     /// 磁盘上的 schema 比本程序新、或库打不开：只读，拒绝写入。
     pub read_only: bool,
     /// 非致命的打开 / 读取错误（打不开库时以空状态启动）。
@@ -231,7 +235,7 @@ impl StateStore {
     }
 }
 
-/// 读出 schema 与三个域的 blob。
+/// 读出 schema 与四个域的 blob。
 fn read_snapshot(runtime: &Runtime, tree: &Tree) -> anyhow::Result<StateSnapshot> {
     runtime.block_on(async {
         let tx = tree.begin()?;
@@ -239,6 +243,7 @@ fn read_snapshot(runtime: &Runtime, tree: &Tree) -> anyhow::Result<StateSnapshot
         let library = tx.get(KEY_LIBRARY)?;
         let tasks = tx.get(KEY_TASKS)?;
         let sources = tx.get(KEY_SOURCES)?;
+        let search = tx.get(KEY_SEARCH)?;
         drop(tx);
         let schema_version = schema.as_deref().and_then(decode_schema);
         // 键存在但长度不是 4 字节：不认识的 schema 标记，宁可只读也绝不按 0 覆盖。
@@ -268,6 +273,7 @@ fn read_snapshot(runtime: &Runtime, tree: &Tree) -> anyhow::Result<StateSnapshot
             library,
             tasks,
             sources,
+            search,
             read_only: read_only_reason.is_some(),
             error: schema_corrupt
                 .then(|| "运行数据 schema 标记损坏，本次运行按只读处理，不会覆盖".to_string()),
@@ -381,6 +387,24 @@ mod tests {
         let (_store, snapshot) = open(dir.path());
         assert_eq!(snapshot.library.as_deref(), Some(&b"{\"books\":[]}"[..]));
         assert_eq!(snapshot.schema_version, Some(STATE_SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn search_history_key_round_trips_through_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, snapshot) = open(dir.path());
+        assert!(snapshot.search.is_none());
+
+        let payload = "{\"keywords\":[\"诡秘之主\"]}".as_bytes();
+        store.put(KEY_SEARCH, payload).unwrap();
+        store.close();
+
+        let (_store, snapshot) = open(dir.path());
+        assert_eq!(
+            snapshot.search.as_deref(),
+            Some(payload),
+            "StateStore 必须把 state:search 读回快照"
+        );
     }
 
     #[test]

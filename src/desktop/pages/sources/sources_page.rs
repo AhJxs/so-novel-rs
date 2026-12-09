@@ -266,6 +266,7 @@ impl Render for SourcesPage {
         let received = model.sources_state.received;
         let expected = model.sources_state.expected;
         let health = model.sources_state.health.clone();
+        let quality = Arc::new(model.sources_config.quality.clone());
         let all_rules = model.rules.clone();
         let current_status = model.sources_state.filter_status;
         let _ = model;
@@ -294,6 +295,7 @@ impl Render for SourcesPage {
             let d = state.delegate_mut();
             d.page_items = page_items;
             d.health = health_for_delegate;
+            d.quality = quality;
             d.page_handle = page_handle;
         });
 

@@ -1,4 +1,4 @@
-//! 持久化层：运行数据（书架 / 下载任务 / 书源选择）存进嵌入式 `SurrealKV`
+//! 持久化层：运行数据（书架 / 下载任务 / 书源选择 / 搜索历史）存进嵌入式 `SurrealKV`
 //! （[`StateStore`]，`~/.sonovel/state`），书源规则仍是 `~/.sonovel/rules/` 下的 JSON 文件。
 //!
 //! **错误**: 领域级 `RulesError` 保留路径与原因; 顶层 `DaoError` 统一归一, 业务层 `?` 一步透传到
@@ -12,6 +12,7 @@
 mod atomic_write;
 mod dao;
 mod rules;
+mod search_history;
 mod sources_config;
 mod state_store;
 mod tasks;
@@ -24,10 +25,11 @@ pub use rules::{
     META_LATEST_CHAPTER, META_LATEST_CHAPTER_URL, META_STATUS, RulesError, apply_default_rule,
     init_rules_dir, list_rule_files, load_active_rules, load_rules_from_path,
 };
-pub use sources_config::SourcesConfig;
+pub use search_history::{MAX_SEARCH_HISTORY, SearchHistory};
+pub use sources_config::{SourceQuality, SourcesConfig, source_key};
 pub use state_store::{
-    KEY_LIBRARY, KEY_SCHEMA, KEY_SOURCES, KEY_TASKS, STATE_SCHEMA_VERSION, StateOpenError,
-    StateSnapshot, StateStore,
+    KEY_LIBRARY, KEY_SCHEMA, KEY_SEARCH, KEY_SOURCES, KEY_TASKS, STATE_SCHEMA_VERSION,
+    StateOpenError, StateSnapshot, StateStore,
 };
 pub(crate) use tasks::trim_completed_runtime;
 pub use tasks::{parse as parse_tasks, tasks_json_with_trim};

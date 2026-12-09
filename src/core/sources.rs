@@ -21,14 +21,14 @@ use crate::models::{Rule, Source};
 /// `SourcesConfig::toggle_disabled` 用同样的规范化，两者语义必须一致。
 #[must_use]
 pub fn rule_key(rule: &Rule) -> String {
-    rule.url.trim().to_lowercase()
+    db::source_key(&rule.url)
 }
 
 /// 把任意 URL 字符串标准化为 `SourcesConfig.disabled_urls` 用的键。
 /// 等价于 `toggle_disabled` 的内部归一逻辑；导出给调用方，避免各自再写一遍。
 #[must_use]
 pub fn disabled_url_key(url: &str) -> String {
-    url.trim().to_lowercase()
+    db::source_key(url)
 }
 
 /// 在规则列表里按 ID 找（返回借用，生命周期绑到 `rules`）。
@@ -221,6 +221,7 @@ mod tests {
         let cfg = SourcesConfig {
             active_file: "main.json".to_string(),
             disabled_urls: HashSet::new(),
+            ..SourcesConfig::default()
         };
         let rules = load_active(&rules_dir, &cfg).expect("load_active");
         assert_eq!(rules.len(), 1);
@@ -245,6 +246,7 @@ mod tests {
         let cfg = SourcesConfig {
             active_file: "main.json".to_string(),
             disabled_urls: disabled,
+            ..SourcesConfig::default()
         };
         let rules = load_active(&rules_dir, &cfg).expect("load_active");
         let b = rules.iter().find(|r| r.url == "https://b").unwrap();
@@ -258,6 +260,7 @@ mod tests {
         let cfg2 = SourcesConfig {
             active_file: "main.json".to_string(),
             disabled_urls: with_phantom,
+            ..SourcesConfig::default()
         };
         let rules2 = load_active(&rules_dir, &cfg2).expect("load_active");
         assert!(rules2.iter().all(|r| !r.disabled));

@@ -1,30 +1,52 @@
 //! 搜索前的公共准备逻辑：选书源 / 算 `cf_bypass` / 算 limit。
 //!
-//! 调用方收敛为 `select_sources(&rules, &cfg, source_id)` + `cf_bypass(&cfg)` +
+//! 调用方收敛为 `select_sources(&rules, &cfg, source_id, &quality)` + `cf_bypass(&cfg)` +
 //! `effective_limit(limit, &cfg)`。
 //!
 //! `select_sources` 以 `&[Arc<Rule>]` 入参并要求传入**完整**规则列表，内部再判断
 //! `is_search_enabled`；这样 core 不需要知道调用方是否已预过滤。
 
+use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 pub use super::config_helpers::cf_bypass;
 use crate::config::AppConfig;
+use crate::db::SourceQuality;
 use crate::models::{Rule, Source};
 
 /// 选书源。
 ///
 /// `source_id = Some(id)` → 精确按 id 找且**不**检查 disabled（上层决定报"已禁用"还是 404，找不到返回空 vec）；
 /// `None` → 按 [`Rule::is_search_enabled`] 过滤后转 [`Source`]（`Source::from` 内部 derive EffectiveCrawl，故传全量 `cfg`）。
+///
+/// 聚合搜索会按 `quality` 的分数**稳定降序**排列：同分保持规则文件原顺序，低权重
+/// 源排到队尾但仍参与搜索。单源搜索没有排序意义。
 #[must_use]
-pub fn select_sources(rules: &[Arc<Rule>], cfg: &AppConfig, source_id: Option<i32>) -> Vec<Source> {
+pub fn select_sources<S: BuildHasher>(
+    rules: &[Arc<Rule>],
+    cfg: &AppConfig,
+    source_id: Option<i32>,
+    quality: &HashMap<String, SourceQuality, S>,
+) -> Vec<Source> {
     source_id.map_or_else(
         || {
-            rules
+            let mut sources: Vec<Source> = rules
                 .iter()
                 .filter(|r| r.is_search_enabled())
                 .map(|r| Source::from(Arc::clone(r), cfg))
-                .collect()
+                .collect();
+            sources.sort_by(|left, right| {
+                let left_score = quality
+                    .get(&super::sources::rule_key(&left.rule))
+                    .map_or(0, |entry| entry.score);
+                let right_score = quality
+                    .get(&super::sources::rule_key(&right.rule))
+                    .map_or(0, |entry| entry.score);
+                // `sort_by` 是稳定排序：同分时保留规则文件原顺序。
+                right_score.cmp(&left_score)
+            });
+            sources
         },
         |id| {
             rules
@@ -90,10 +112,40 @@ mod tests {
             Arc::new(rule(4, false, false)), // enabled
         ];
         let cfg = cfg_no_limit();
-        let sources = select_sources(&rules, &cfg, None);
+        let sources = select_sources(&rules, &cfg, None, &HashMap::new());
         assert_eq!(sources.len(), 2, "只应选中 enabled 的源");
         assert_eq!(sources[0].rule.id, 1);
         assert_eq!(sources[1].rule.id, 4);
+    }
+
+    #[test]
+    fn select_sources_orders_low_weight_sources_last() {
+        let rules = vec![
+            Arc::new(rule(1, false, false)),
+            Arc::new(rule(2, false, false)),
+            Arc::new(rule(3, false, false)),
+            Arc::new(rule(4, false, false)),
+        ];
+        let mut quality = HashMap::new();
+        quality.insert(
+            "https://example-2.com".to_string(),
+            SourceQuality {
+                score: -80,
+                consecutive_failures: 2,
+                ..SourceQuality::default()
+            },
+        );
+        quality.insert(
+            "https://example-4.com".to_string(),
+            SourceQuality {
+                score: 40,
+                ..SourceQuality::default()
+            },
+        );
+
+        let sources = select_sources(&rules, &cfg_no_limit(), None, &quality);
+        let ids: Vec<i32> = sources.iter().map(|source| source.rule.id).collect();
+        assert_eq!(ids, [4, 1, 3, 2], "高权重在前，低权重殿后，中性源保持原序");
     }
 
     #[test]
@@ -104,7 +156,7 @@ mod tests {
             Arc::new(rule(3, false, false)),
         ];
         let cfg = cfg_no_limit();
-        let sources = select_sources(&rules, &cfg, Some(2));
+        let sources = select_sources(&rules, &cfg, Some(2), &HashMap::new());
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].rule.id, 2);
     }
@@ -114,7 +166,7 @@ mod tests {
         // 用户显式传 id 时不管 disabled，调用方决定怎么处理（4xx 还是 warn）
         let rules = vec![Arc::new(rule(1, true, true))];
         let cfg = cfg_no_limit();
-        let sources = select_sources(&rules, &cfg, Some(1));
+        let sources = select_sources(&rules, &cfg, Some(1), &HashMap::new());
         assert_eq!(sources.len(), 1);
     }
 
@@ -122,7 +174,7 @@ mod tests {
     fn select_sources_some_id_missing_returns_empty_vec() {
         let rules = vec![Arc::new(rule(1, false, false))];
         let cfg = cfg_no_limit();
-        let sources = select_sources(&rules, &cfg, Some(99));
+        let sources = select_sources(&rules, &cfg, Some(99), &HashMap::new());
         assert!(sources.is_empty(), "缺失的 source_id 应返回空结果");
     }
 
@@ -131,11 +183,11 @@ mod tests {
         let rules: Vec<Arc<Rule>> = vec![];
         let cfg = cfg_no_limit();
         assert!(
-            select_sources(&rules, &cfg, None).is_empty(),
+            select_sources(&rules, &cfg, None, &HashMap::new()).is_empty(),
             "空规则列表 → 空结果"
         );
         assert!(
-            select_sources(&rules, &cfg, Some(1)).is_empty(),
+            select_sources(&rules, &cfg, Some(1), &HashMap::new()).is_empty(),
             "空规则列表即使指定 id 也应为空"
         );
     }
@@ -149,7 +201,7 @@ mod tests {
         ];
         let cfg = cfg_no_limit();
         assert!(
-            select_sources(&rules, &cfg, None).is_empty(),
+            select_sources(&rules, &cfg, None, &HashMap::new()).is_empty(),
             "全部禁用时结果应为空"
         );
     }
