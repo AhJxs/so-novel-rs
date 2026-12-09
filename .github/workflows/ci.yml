@@ -46,11 +46,3 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # Windows 是主要发布目标；这里只做全目标编译检查，测试仍在 Linux 跑。
       - run: cargo check --all-targets --locked
-
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check advisories

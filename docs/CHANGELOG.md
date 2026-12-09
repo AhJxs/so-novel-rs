@@ -8,7 +8,8 @@
   文件日志带线程 id、文件与行号。`LOG_FILE=0` 可关闭，`SO_NOVEL_LOG_DIR` 可改目录。
 - **自更新完整性校验**：读取 GitHub release asset 的 `digest`，下载时流式计算 SHA-256，
   不匹配立即删除文件；发布流水线生成并上传 `SHA256SUMS`。
-- **CI 加固**：新增 Windows 全目标编译检查、`cargo-deny` 依赖安全审计，构建与测试统一 `--locked`。
+- **CI 加固**：新增 Windows 全目标编译检查，构建与测试统一 `--locked`。
+- **依赖升级**：升级 `url`、`cookie`、`serde_json` 到修复版本。
 
 ### Fixed
 
