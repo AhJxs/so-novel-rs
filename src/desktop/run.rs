@@ -158,23 +158,31 @@ pub fn run() -> Result<()> {
 
         // 7. 开窗：应用内容 view 直接返回 `RootView`, **不要**自己再包一层 `Root`
         //    （会嵌套 Root / 覆盖层挂错层）。
-        if let Err(e) = gpui_kit::open_window(opts, cx, |window, cx| {
+        // 0.13 起 `open_window` 返回 `Task<Result<..>>`（窗口在后续事件循环轮次打开）。
+        // 任务必须被驱动：这里 spawn 后 await，失败时仍保留原生错误框 + 退出。
+        let open = gpui_kit::open_window(opts, cx, move |window, cx| {
             cx.new(|cx| RootView::new(model.clone(), window, cx))
-        }) {
-            tracing::error!("open_window 失败: {e:#}");
-            rfd::MessageDialog::new()
-                .set_title(rust_i18n::t!("App.startup_failed.title").to_string())
-                .set_description(
-                    rust_i18n::t!(
-                        "App.startup_failed.window_description",
-                        err = format!("{e:#}")
-                    )
-                    .to_string(),
-                )
-                .set_level(rfd::MessageLevel::Error)
-                .show();
-            cx.quit();
-        }
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = open.await {
+                tracing::error!("open_window 失败: {e:#}");
+                cx.update(|cx| {
+                    rfd::MessageDialog::new()
+                        .set_title(rust_i18n::t!("App.startup_failed.title").to_string())
+                        .set_description(
+                            rust_i18n::t!(
+                                "App.startup_failed.window_description",
+                                err = format!("{e:#}")
+                            )
+                            .to_string(),
+                        )
+                        .set_level(rfd::MessageLevel::Error)
+                        .show();
+                    cx.quit();
+                });
+            }
+        })
+        .detach();
     });
 
     Ok(())
