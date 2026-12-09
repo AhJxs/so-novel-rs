@@ -66,12 +66,7 @@ pub async fn fetch_via_cf_bypass(
     cf_bypass_base: &str,
     target_url: &str,
 ) -> Result<String> {
-    // 与 Java 端 `${cfBypass}/html?url=<原 URL>` 一致：**不做** url 编码。
-    let url = format!(
-        "{}/html?url={}",
-        cf_bypass_base.trim_end_matches('/'),
-        target_url
-    );
+    let url = build_bypass_url(cf_bypass_base, target_url);
 
     let resp = client
         .get(&url)
@@ -81,10 +76,15 @@ pub async fn fetch_via_cf_bypass(
         .with_context(|| format!("call cf-bypass failed: {url}"))?;
 
     let status = resp.status();
-    let text = resp
-        .text()
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(std::string::ToString::to_string);
+    let bytes = crate::http::read_body_limited(resp, crate::http::MAX_BODY_BYTES)
         .await
         .with_context(|| format!("read cf-bypass body failed: {url}"))?;
+    let text = crate::http::decode_response_bytes(&bytes, content_type.as_deref());
 
     if !status.is_success() {
         anyhow::bail!("cf-bypass returned HTTP {status}: {text}");
@@ -97,6 +97,18 @@ pub async fn fetch_via_cf_bypass(
     Ok(text)
 }
 
+/// 构造 cf-bypass 请求 URL；`target_url` 必须作为 query 参数编码，
+/// 否则带 `&` / `#` / 自身 query 的目标地址会被截断。
+fn build_bypass_url(cf_bypass_base: &str, target_url: &str) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("url", target_url);
+    format!(
+        "{}/html?{}",
+        cf_bypass_base.trim_end_matches('/'),
+        query.finish()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
@@ -106,6 +118,17 @@ mod tests {
     fn detects_just_a_moment() {
         let html = "<html><head><title>Just a moment...</title></head><body></body></html>";
         assert!(has_cloudflare(html));
+    }
+
+    #[test]
+    fn bypass_url_percent_encodes_target_query() {
+        let url = build_bypass_url(
+            "http://127.0.0.1:8000/",
+            "https://x.test/read.php?tid=1&cid=2#p",
+        );
+        assert!(url.starts_with("http://127.0.0.1:8000/html?url="));
+        assert!(!url.contains("tid=1&cid=2"), "目标 query 必须被编码: {url}");
+        assert!(url.contains("tid%3D1%26cid%3D2"));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use super::download_options::CancelToken;
 use super::retry::retry_with_backoff;
 use crate::config::AppConfig;
 use crate::models::{BookDetail, Chapter, Rule, Source};
-use crate::parser::{BookError, SelectError, TocError, parse_book_detail, parse_toc};
+use crate::parser::{BookError, TocError, parse_book_detail, parse_toc};
 use crate::utils::zhconv::convert_book_meta_in_place;
 
 /// 调度层错误。
@@ -118,47 +118,43 @@ pub async fn resolve_book(
         0
     };
 
-    let mut book = retry_with_backoff(
-        |_attempt| async move {
-            if cancel.is_cancelled() {
-                return Err(BookError::Http("cancelled".to_string()));
-            }
-            parse_book_detail(client, rule, book_url, cf_bypass, qidian_cookie).await
-        },
-        max_attempts,
-        move |_attempt| {
-            let dur = Duration::from_millis(crate::http::random_retry_interval_ms(eff));
-            async move {
-                tokio::time::sleep(dur).await;
-            }
-        },
-    )
-    .await
-    .map_err(CrawlerError::BookDetail)?;
+    // 取消不能编码成可重试错误：否则会继续 sleep + 重试，最坏拖到重试次数耗尽。
+    // select! 在取消时直接丢弃重试 future（含 in-flight 请求）。
+    let mut book = tokio::select! {
+        biased;
+        () = cancel.wait_cancelled() => return Err(CrawlerError::Cancelled),
+        result = retry_with_backoff(
+            |_attempt| async move {
+                parse_book_detail(client, rule, book_url, cf_bypass, qidian_cookie).await
+            },
+            max_attempts,
+            move |_attempt| {
+                let dur = Duration::from_millis(crate::http::random_retry_interval_ms(eff));
+                async move {
+                    tokio::time::sleep(dur).await;
+                }
+            },
+        ) => result.map_err(CrawlerError::BookDetail)?,
+    };
 
     if cancel.is_cancelled() {
         return Err(CrawlerError::Cancelled);
     }
 
-    let toc: Vec<Chapter> = retry_with_backoff(
-        |_attempt| async move {
-            if cancel.is_cancelled() {
-                return Err(TocError::Selector(SelectError::JsFailed(
-                    "cancelled".to_string(),
-                )));
-            }
-            parse_toc(client, rule, book_url, cf_bypass).await
-        },
-        max_attempts,
-        move |_attempt| {
-            let dur = Duration::from_millis(crate::http::random_retry_interval_ms(eff));
-            async move {
-                tokio::time::sleep(dur).await;
-            }
-        },
-    )
-    .await
-    .map_err(CrawlerError::Toc)?;
+    let toc: Vec<Chapter> = tokio::select! {
+        biased;
+        () = cancel.wait_cancelled() => return Err(CrawlerError::Cancelled),
+        result = retry_with_backoff(
+            |_attempt| async move { parse_toc(client, rule, book_url, cf_bypass).await },
+            max_attempts,
+            move |_attempt| {
+                let dur = Duration::from_millis(crate::http::random_retry_interval_ms(eff));
+                async move {
+                    tokio::time::sleep(dur).await;
+                }
+            },
+        ) => result.map_err(CrawlerError::Toc)?,
+    };
 
     // 书名/作者/简介 简繁转换在此集中做一次: UI (任务页 / 书库)、缓存目录名 (`build_book_dir_name`)、
     // 导出器 (EPUB metadata + 文件名 + TXT 首页 + HTML zip 名) 全部共享同一结果, 避免各自重写 + drift。

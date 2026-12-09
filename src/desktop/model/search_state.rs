@@ -342,8 +342,9 @@ impl SearchState {
                 Ok(r) => {
                     let status = r.status();
                     if status.is_success() {
-                        match r.bytes().await {
-                            Ok(b) if !b.is_empty() => Some(b.to_vec()),
+                        match crate::http::read_body_limited(r, crate::http::MAX_IMAGE_BYTES).await
+                        {
+                            Ok(b) if !b.is_empty() => Some(b),
                             Ok(_) => {
                                 tracing::warn!("封面下载失败（已忽略）: 空 body for {}", url_owned);
                                 None

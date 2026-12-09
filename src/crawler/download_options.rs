@@ -84,6 +84,34 @@ impl CancelToken {
         if self.is_cancelled() {
             return;
         }
-        self.notify.notified().await;
+        // 先注册 waiter 再复查 flag：`notify_waiters` 不保存 permit，
+        // 若在 is_cancelled() 与 notified().await 之间触发 cancel，朴素写法会永久睡下去。
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_cancelled_returns_after_cancel() {
+        let token = CancelToken::new();
+        let waiter = {
+            let token = token.clone();
+            tokio::spawn(async move { token.wait_cancelled().await })
+        };
+        tokio::task::yield_now().await;
+        token.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("waiter should wake up promptly")
+            .expect("waiter task should not panic");
     }
 }

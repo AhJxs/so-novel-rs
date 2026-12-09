@@ -62,10 +62,14 @@ pub struct AppModel {
     pub(super) tasks_readonly: bool,
     /// 加载时 `state:sources` 解析失败（原文已备份）：本次运行不再覆盖写。
     pub(super) sources_readonly: bool,
+    /// `config.toml` 损坏且备份失败：本次运行拒绝写配置，避免覆盖用户原文。
+    pub(super) config_readonly: bool,
     /// 只读告警是否已发过，避免每次落盘都刷日志。
     pub(super) tasks_readonly_warned: bool,
     /// 只读告警是否已发过，避免每次落盘都刷日志。
     pub(super) sources_readonly_warned: bool,
+    /// 配置只读告警是否已发过，避免自动保存时刷屏。
+    pub(super) config_readonly_warned: bool,
 
     /// 下载文件库页状态。
     pub(crate) library: LibraryState,
@@ -153,6 +157,8 @@ impl AppModel {
 
         // 5. 公共资源 (config / rules / http)。失败只 warn + 默认，不挡住启动。
         let ctx = load_context(paths, sources_config);
+        let config_warning = ctx.config_warning;
+        let config_readonly = ctx.config_readonly;
         let paths = ctx.paths;
         let config = ctx.config;
         let sources_config = ctx.sources_config;
@@ -180,8 +186,10 @@ impl AppModel {
             next_task_id,
             tasks_readonly,
             sources_readonly,
+            config_readonly,
             tasks_readonly_warned: false,
             sources_readonly_warned: false,
+            config_readonly_warned: false,
             library: LibraryState::new(library_store),
             sources_state: SourcesState::default(),
             update_state: UpdateState::default(),
@@ -197,6 +205,9 @@ impl AppModel {
         }
         if let Some(warning) = library_warning {
             model.push_error(warning);
+        }
+        if let Some(warning) = config_warning {
+            model.push_warning(warning);
         }
         Ok((model, rx))
     }

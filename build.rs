@@ -28,8 +28,10 @@ fn main() {
             println!("cargo:warning=assets/logo.ico not found, skip exe icon embed");
         }
 
+        // 资源嵌入失败通常是缺 rc.exe / 清单语法错误。静默继续会产出无清单的 exe，
+        // 导致 GPUI 原生对话框在加载期找不到入口点——必须在构建期失败。
         if let Err(e) = res.compile() {
-            println!("cargo:warning=embed resources failed: {e}");
+            panic!("embed Windows resources failed: {e}");
         }
     }
 }

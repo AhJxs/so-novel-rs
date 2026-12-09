@@ -1,6 +1,6 @@
 [package]
 name = "so-novel-rs"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 rust-version = "1.95"
 description = "So Novel — Rust desktop client (gpui-kit 0.12 + gpui-fast)."
@@ -49,6 +49,8 @@ tracing-subscriber = { version = "0.3", features = [
     "ansi",
     "json",
 ] }
+# 本地文件日志：按天滚动 + 限制保留份数，GUI release 没有控制台时靠它排查问题。
+tracing-appender = "0.2"
 
 # Config / serde
 serde = { version = "1", features = ["derive"] }
@@ -93,6 +95,10 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 
 # rand（UA 池等）。惰性初始化改用 std::sync::LazyLock，不再需要 once_cell。
 rand = "0.10"
+
+# 自更新产物校验：流式计算 GitHub release asset 的 SHA-256。
+sha2 = "0.10"
+hex = "0.4"
 
 # 图片解码校验：下载的封面字节在缓存前先校验是否真是有效图片，避免 UI 渲染时才 Failed。
 image = "0.25"

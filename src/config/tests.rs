@@ -273,6 +273,43 @@ fn save_config_writes_to_new_path() {
 }
 
 #[test]
+fn save_config_refuses_to_overwrite_unparseable_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let corrupt = b"[global\nfont-size = ";
+    std::fs::write(&path, corrupt).unwrap();
+
+    let result = save_config(&path, &AppConfig::default());
+
+    assert!(result.is_err(), "解析失败时必须拒绝覆盖");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        corrupt,
+        "拒绝覆盖时原文件必须逐字节保持不变"
+    );
+}
+
+#[test]
+fn backup_corrupt_config_renames_original_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let corrupt = b"not valid = [";
+    std::fs::write(&path, corrupt).unwrap();
+
+    let backup = crate::config::backup_corrupt_config(&path).unwrap();
+
+    assert!(!path.exists(), "备份后配置路径应释放");
+    assert_eq!(std::fs::read(&backup).unwrap(), corrupt);
+    assert!(
+        backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("config.toml.corrupt-")
+    );
+}
+
+#[test]
 fn export_format_parse_accepts_markdown_lowercase() {
     assert_eq!(ExportFormat::parse("markdown"), ExportFormat::Markdown);
 }

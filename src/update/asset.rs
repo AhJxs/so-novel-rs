@@ -43,6 +43,7 @@ mod tests {
             name: name.to_string(),
             url: format!("https://example.com/{name}"),
             size: 1,
+            digest: None,
         }
     }
 

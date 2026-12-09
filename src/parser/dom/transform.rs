@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
-use scraper::{Html, Selector};
+use scraper::{Html, Node, Selector};
 
 /// 清除所有元素的属性。Java `JsoupUtils.clearAllAttributes`。
 /// 用途: 正文 HTML 在写入模板前, 去掉所有 class/style/id 等属性,
@@ -62,8 +62,9 @@ pub fn clear_all_attributes(html: &str) -> String {
 /// 移除匹配 css 选择器的标签。Java `JsoupUtils.removeTags`。
 /// 用于 chapter.filterTag 配置, 例如把广告 div 整段删掉。
 ///
-/// 实现: 用 scraper 选中节点后, 记录其 outer HTML, 再在**原始字符串**里整段删掉。
-/// 不走序列化输出的原因: 那会吃掉空白并包出 `<html><body>`。
+/// 实现: 解析一次 fragment，把选中节点从 DOM 里 detach，再序列化 fragment 根的子节点。
+/// 相比"序列化后对原始串 replace"，能正确处理无引号属性、实体与嵌套同名节点，
+/// 也不会把整个页面重包成 `<html><body>`。
 ///
 /// # Examples
 ///
@@ -87,22 +88,51 @@ pub fn remove_tags(html: &str, css_query: &str) -> String {
         return html.to_string();
     }
 
-    let doc = Html::parse_fragment(html);
+    let mut doc = Html::parse_fragment(html);
 
-    // 按长度降序删 (先删长的, 避免短串误伤)
-    let mut victims: Vec<String> = Vec::new();
+    let mut victims: Vec<_> = Vec::new();
     for sel in &selectors {
-        for el in doc.select(sel) {
-            victims.push(el.html());
+        victims.extend(doc.select(sel).map(|el| el.id()));
+    }
+    if victims.is_empty() {
+        return html.to_string();
+    }
+    for id in victims {
+        if let Some(mut node) = doc.tree.get_mut(id) {
+            node.detach();
         }
     }
-    victims.sort_by_key(|b| std::cmp::Reverse(b.len()));
 
-    let mut out = html.to_string();
-    for v in victims {
-        out = out.replace(&v, "");
+    let mut out = String::with_capacity(html.len());
+    for child in doc.tree.root().children() {
+        match child.value() {
+            Node::Text(text) => push_escaped_text(&mut out, text),
+            Node::Comment(comment) => {
+                out.push_str("<!--");
+                out.push_str(comment);
+                out.push_str("-->");
+            }
+            Node::Element(_) => {
+                if let Some(el) = scraper::ElementRef::wrap(child) {
+                    out.push_str(&el.html());
+                }
+            }
+            _ => {}
+        }
     }
     out
+}
+
+/// 把文本节点按 HTML 规则转义后写入输出缓冲。
+fn push_escaped_text(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +188,21 @@ mod tests {
         let out = remove_tags(html, "div");
         assert!(out.contains("正文"), "content lost: {out}");
         assert!(!out.contains("ad"), "ad not removed: {out}");
+    }
+
+    #[test]
+    fn remove_tags_handles_unquoted_attributes() {
+        let html = r"<div class=ad>ad</div><p class=keep>正文</p>";
+        let out = remove_tags(html, ".ad");
+        assert!(!out.contains("ad</div>"), "ad not removed: {out}");
+        assert!(out.contains("正文"), "content lost: {out}");
+    }
+
+    #[test]
+    fn remove_tags_preserves_surrounding_whitespace() {
+        let html = "<p>a</p> <p>b</p>";
+        let out = remove_tags(html, "div");
+        assert_eq!(out, html);
     }
 
     #[test]

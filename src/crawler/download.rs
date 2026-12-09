@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rand::RngExt;
@@ -140,7 +141,11 @@ pub async fn download_chapters(
     let cf_bypass_owned: Option<Arc<str>> = cf_bypass.map(Arc::from);
 
     let book_dir_name = export::build_book_dir_name(book, cfg.download.ext_name);
-    let chapters_dir = std::path::Path::new(&cfg.download.download_path).join(&book_dir_name);
+    let book_root = std::path::Path::new(&cfg.download.download_path).join(&book_dir_name);
+    std::fs::create_dir_all(&book_root)?;
+    // 每次任务一个独立子目录：导出只消费本次写出的文件，旧缓存 / 其他任务的
+    // 同名章节不会混进成品。目录在任务结束时按 `preserve_chapter_cache` 清理。
+    let chapters_dir = unique_chapter_run_dir(&book_root);
     std::fs::create_dir_all(&chapters_dir)?;
 
     let max_concurrent = compute_concurrency(source, chapters.len());
@@ -156,14 +161,22 @@ pub async fn download_chapters(
     let rule_lang: Arc<str> = Arc::from(source.rule.language.as_str());
     let mut handles = Vec::with_capacity(chapters.len());
     let chapter_count = chapters.len();
+    let expected_orders: Vec<u32> = chapters.iter().map(|chapter| chapter.order).collect();
 
     let format = cfg.download.ext_name;
-    let digit_count = chapters.len().to_string().len().max(3);
+    let digit_count = expected_orders
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .to_string()
+        .len()
+        .max(3);
 
     for chapter in chapters {
         if cancel.is_cancelled() {
-            // dispatch 阶段被取消: dir 里还没写过任何章节文件, 安全清理。
-            cleanup_chapters_dir_if_empty(&chapters_dir);
+            // dispatch 阶段被取消: 本次 run 目录里还没写过任何章节文件。
+            cleanup_run_dir(&chapters_dir, cfg.download.preserve_chapter_cache);
             let _ = progress.send(Progress::Cancelled);
             if let Some(ref n) = notify {
                 n();
@@ -278,7 +291,17 @@ pub async fn download_chapters(
                         ch_format,
                         ch_digit_count,
                     ) {
-                        tracing::warn!(order, error = %e, "chapter file write failed (skipped)");
+                        let reason = format!("章节文件写盘失败: {e}");
+                        tracing::warn!(order, error = %e, "章节文件写盘失败");
+                        let _ = progress.send(Progress::ChapterFailed {
+                            index: order,
+                            title: title.clone(),
+                            reason,
+                        });
+                        if let Some(ref n) = ch_notify {
+                            n();
+                        }
+                        return ChapterOutcome::Failed;
                     }
                     let _ = progress.send(Progress::ChapterDone {
                         index: order,
@@ -335,8 +358,7 @@ pub async fn download_chapters(
             for h in &handles {
                 h.abort();
             }
-            // 章节文件由 task 内部完成写盘, 取消时 chapters_dir 一般是空的 (除非用户事先放过文件)。
-            cleanup_chapters_dir_if_empty(&chapters_dir);
+            cleanup_run_dir(&chapters_dir, cfg.download.preserve_chapter_cache);
             let _ = progress.send(Progress::Cancelled);
             if let Some(ref n) = notify { n() }
             return Err(CrawlerError::Cancelled);
@@ -345,7 +367,7 @@ pub async fn download_chapters(
     }
 
     if cancel.is_cancelled() {
-        cleanup_chapters_dir_if_empty(&chapters_dir);
+        cleanup_run_dir(&chapters_dir, cfg.download.preserve_chapter_cache);
         let _ = progress.send(Progress::Cancelled);
         if let Some(ref n) = notify {
             n();
@@ -353,8 +375,8 @@ pub async fn download_chapters(
         return Err(CrawlerError::Cancelled);
     }
     if rendered_count == 0 {
-        // 所有章节都失败: 跟取消同等处理 — dir 还是空的, 清掉。
-        cleanup_chapters_dir_if_empty(&chapters_dir);
+        // 所有章节都失败：本次 run 目录没有可导出的内容，按配置清理。
+        cleanup_run_dir(&chapters_dir, cfg.download.preserve_chapter_cache);
         return Err(CrawlerError::EmptyToc);
     }
 
@@ -368,17 +390,14 @@ pub async fn download_chapters(
     let exporter = export::exporter_for(cfg.download.ext_name, &cfg.download.txt_encoding);
     let out_dir = std::path::Path::new(&cfg.download.download_path);
     // 章节文件仍落盘以支持断点续传; 合并前一次性读回内存, 导出器不再触碰目录。
-    let chapters = export::load_chapter_files(&chapters_dir, cfg.download.ext_name)?;
+    let chapters = export::load_chapter_files_filtered(
+        &chapters_dir,
+        cfg.download.ext_name,
+        &expected_orders,
+    )?;
     let final_path = exporter.merge_with_cover(book, &chapters, out_dir, cover_bytes.as_deref())?;
 
-    if !cfg.download.preserve_chapter_cache
-        && let Err(e) = std::fs::remove_dir_all(&chapters_dir)
-    {
-        tracing::warn!(
-            "清理章节缓存目录失败（已忽略）: {} — {e}",
-            chapters_dir.display()
-        );
-    }
+    cleanup_run_dir(&chapters_dir, cfg.download.preserve_chapter_cache);
 
     let _ = progress.send(Progress::Finished {
         output_path: final_path.clone(),
@@ -419,26 +438,50 @@ fn compute_concurrency(source: &Source, toc_len: usize) -> usize {
     raw.min(toc_len.max(1)).max(1)
 }
 
-/// 取消 / 提前失败时清理 `chapters_dir`: **只删空目录**。
+/// 为本次下载创建唯一的章节工作目录。
 ///
-/// 目录里已写过章节文件 (用户想接着用) 或用户事先放了别的文件 → 保留; 目录是空的 → 删掉不留垃圾。
-/// 用 `read_dir().next().is_none()` 判空比 `remove_dir_all` 安全; 任何 IO 错误只 `tracing::warn!`。
-fn cleanup_chapters_dir_if_empty(dir: &std::path::Path) {
-    let Ok(mut entries) = std::fs::read_dir(dir) else {
-        // 目录不存在 / 读不了 — 没什么可清的
+/// 用时间戳 + 进程内序号，避免同一本书并发下载 / 同一毫秒内重试时复用目录。
+fn unique_chapter_run_dir(book_root: &std::path::Path) -> std::path::PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    book_root.join(format!("chapters-{millis}-{}-{seq}", std::process::id()))
+}
+
+/// 任务结束（成功 / 取消 / 全失败）时清理本次 run 目录。
+///
+/// `preserve` 为 true 时保留已写出的章节文件；为 false 时整目录删除，
+/// 免得下次导出或用户误以为这些是可用缓存。父目录只在为空时删除。
+fn cleanup_run_dir(dir: &std::path::Path, preserve: bool) {
+    if !preserve {
+        if let Err(e) = std::fs::remove_dir_all(dir)
+            && dir.exists()
+        {
+            tracing::warn!("清理章节工作目录失败（已忽略）: {} — {e}", dir.display());
+        }
+    } else if let Err(e) = std::fs::remove_dir(dir)
+        && e.kind() != std::io::ErrorKind::DirectoryNotEmpty
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        // 空目录顺手删掉；非空（有章节）保留。
+        tracing::warn!("清理空章节工作目录失败（已忽略）: {} — {e}", dir.display());
+    }
+
+    let Some(parent) = dir.parent() else {
+        return;
+    };
+    let Ok(mut entries) = std::fs::read_dir(parent) else {
         return;
     };
     if entries.next().is_some() {
-        // 非空: 有人放过东西, 保留
         return;
     }
-    // read_dir 拿到的迭代器在某些平台会持有目录句柄, 必须显式 drop 再 remove,
-    // 否则 Windows 上偶发 "目录正在使用" 错误。
+    // read_dir 迭代器在 Windows 上持有目录句柄，显式 drop 再 remove。
     drop(entries);
-    if let Err(e) = std::fs::remove_dir(dir) {
-        tracing::warn!("清理空章节目录失败（已忽略）: {} — {e}", dir.display());
-    } else {
-        tracing::debug!("已清理空章节目录: {}", dir.display());
+    if let Err(e) = std::fs::remove_dir(parent) {
+        tracing::warn!("清理空书籍目录失败（已忽略）: {} — {e}", parent.display());
     }
 }
 
@@ -460,8 +503,15 @@ async fn download_cover(client: &Client, cover_url: Option<&str>) -> Option<Vec<
             return None;
         }
     };
-    match resp.bytes().await {
-        Ok(b) if !b.is_empty() => Some(b.to_vec()),
+    if !resp.status().is_success() {
+        tracing::warn!(
+            "封面下载失败（已忽略，将不带封面导出）: HTTP {}",
+            resp.status()
+        );
+        return None;
+    }
+    match crate::http::read_body_limited(resp, crate::http::MAX_IMAGE_BYTES).await {
+        Ok(b) if !b.is_empty() => Some(b),
         Ok(_) => None,
         Err(e) => {
             tracing::warn!("封面下载失败（已忽略，将不带封面导出）: {e}");
@@ -509,5 +559,22 @@ mod tests {
 
         let s2 = make_source(Some(50));
         assert_eq!(compute_concurrency(&s2, 3), 3);
+    }
+
+    #[test]
+    fn chapter_run_dirs_are_unique_and_nested_under_book_root() {
+        let root = std::path::Path::new("C:/tmp/book");
+        let first = unique_chapter_run_dir(root);
+        let second = unique_chapter_run_dir(root);
+
+        assert_ne!(first, second, "同一本书的两次任务不能共用工作目录");
+        assert_eq!(first.parent(), Some(root));
+        assert!(
+            first
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("chapters-")
+        );
     }
 }

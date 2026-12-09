@@ -71,6 +71,29 @@ pub fn spawn_update_download(
         .as_deref()
         .map(|v| v.trim_start_matches('v').to_string())
         .ok_or_else(|| UpdateError("还不知道最新版本号".into()))?;
+    if version.is_empty()
+        || !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+    {
+        return Err(UpdateError(format!(
+            "版本号非法，拒绝用于暂存路径: {version:?}"
+        )));
+    }
+    let url =
+        url::Url::parse(&asset.url).map_err(|e| UpdateError(format!("发布包下载地址非法: {e}")))?;
+    if url.scheme() != "https" {
+        return Err(UpdateError(format!(
+            "发布包下载地址必须是 https，实际为 {}",
+            url.scheme()
+        )));
+    }
+    if asset.digest.is_none() {
+        tracing::warn!(
+            asset = %asset.name,
+            "release asset 未提供 digest，只能校验大小，无法校验内容"
+        );
+    }
 
     let dir = ConfigPaths::discover().updates_dir.join(&version);
     std::fs::create_dir_all(&dir).map_err(|e| UpdateError(format!("创建更新暂存目录失败: {e}")))?;
@@ -106,6 +129,7 @@ pub fn spawn_update_download(
             url: &asset.url,
             expected_size: asset.size,
             dest: archive.clone(),
+            expected_sha256: asset.digest.as_deref(),
         };
         let downloaded = download_to_file(&client, request, &cancel, &|received, total| {
             let _ = progress_tx.send(DownloadEvent::Progress { received, total });

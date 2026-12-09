@@ -16,7 +16,8 @@ pub use client::ClientOptions;
 pub use cloudflare::{fetch_via_cf_bypass, has_cloudflare};
 pub use encoding::decode_response_bytes;
 pub use fetch::{
-    CfFallbackError, FetchRequest, FetchResponse, HttpMethod, fetch, fetch_with_cf_fallback,
+    CfFallbackError, FetchRequest, FetchResponse, HttpMethod, MAX_BODY_BYTES, MAX_IMAGE_BYTES,
+    fetch, fetch_with_cf_fallback, read_body_limited,
 };
 pub use http_clients::{GhProxy, HttpClients};
 // `detect` 在本模块内重命名为 `detect_system_proxy`：`crate::http::detect()` 看不出在探什么。

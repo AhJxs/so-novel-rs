@@ -90,7 +90,7 @@ pub struct LibraryStore {
     /// 文件版本高于本程序支持的版本：只读，拒绝覆盖，避免把新版数据写回旧格式。
     future_version: bool,
     /// 读取失败、或损坏文件改名备份失败：磁盘上还躺着一份没备份过的文件，
-    /// 而 `write_atomically` 会先删除目标再 rename，保存就等于抹掉它 —— 故一律拒写。
+    /// 本次运行拒写，避免后续保存覆盖掉用户数据。
     readonly: bool,
 }
 

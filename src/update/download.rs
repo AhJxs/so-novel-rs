@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
 use crate::core::update::UpdateError;
@@ -37,6 +38,8 @@ pub struct DownloadRequest<'a> {
     pub expected_size: u64,
     /// 落盘路径（父目录需已存在）。
     pub dest: PathBuf,
+    /// GitHub asset digest（`sha256:<hex>`）。有值时下载结束必须匹配。
+    pub expected_sha256: Option<&'a str>,
 }
 
 /// 下载到 `request.dest`，成功返回该路径。
@@ -97,6 +100,7 @@ async fn download_inner(
         .map_err(|e| UpdateError(format!("创建临时文件失败: {e}")))?;
     let mut received = 0u64;
     let mut last_report = Instant::now();
+    let mut hasher = Sha256::new();
 
     loop {
         if cancel.is_cancelled() {
@@ -110,6 +114,7 @@ async fn download_inner(
         file.write_all(&chunk)
             .await
             .map_err(|e| UpdateError(format!("写入临时文件失败: {e}")))?;
+        hasher.update(&chunk);
         received += chunk.len() as u64;
         if last_report.elapsed() >= PROGRESS_INTERVAL {
             last_report = Instant::now();
@@ -130,7 +135,27 @@ async fn download_inner(
             request.expected_size
         )));
     }
+    if let Some(expected) = request.expected_sha256 {
+        let expected = normalize_sha256(expected)
+            .ok_or_else(|| UpdateError(format!("发布包 digest 格式非法: {expected:?}")))?;
+        let actual = hex::encode(hasher.finalize());
+        if actual != expected {
+            return Err(UpdateError(format!(
+                "下载包 SHA-256 不符: 收到 {actual}, 预期 {expected}"
+            )));
+        }
+    }
     Ok(())
+}
+
+/// 接受 GitHub 的 `sha256:<hex>` 或裸 hex，统一成小写 64 位十六进制。
+fn normalize_sha256(digest: &str) -> Option<String> {
+    let value = digest
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or_else(|| digest.trim())
+        .to_ascii_lowercase();
+    (value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())).then_some(value)
 }
 
 #[cfg(test)]
@@ -177,6 +202,7 @@ mod tests {
                 url: &url,
                 expected_size: 11,
                 dest: dest.clone(),
+                expected_sha256: None,
             },
             &CancelToken::new(),
             &|received, total| seen.lock().unwrap().push((received, total)),
@@ -204,6 +230,7 @@ mod tests {
                 url: &url,
                 expected_size: 1024,
                 dest: dest.clone(),
+                expected_sha256: None,
             },
             &CancelToken::new(),
             &|_, _| {},
@@ -228,6 +255,7 @@ mod tests {
                 url: &url,
                 expected_size: 0,
                 dest: dest.clone(),
+                expected_sha256: None,
             },
             &CancelToken::new(),
             &|_, _| {},
@@ -253,6 +281,7 @@ mod tests {
                 url: "http://127.0.0.1:1/never",
                 expected_size: 0,
                 dest: dest.clone(),
+                expected_sha256: None,
             },
             &cancel,
             &|_, _| {},
@@ -261,6 +290,57 @@ mod tests {
         .expect_err("已取消应立即失败");
 
         assert!(err.to_string().contains("取消"));
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn sha256_match_succeeds() {
+        let (url, server) = serve_once("200 OK", b"hello-world").await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pkg.zip");
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(b"hello-world")));
+
+        let path = download_to_file(
+            &reqwest::Client::new(),
+            DownloadRequest {
+                url: &url,
+                expected_size: 11,
+                dest: dest.clone(),
+                expected_sha256: Some(&digest),
+            },
+            &CancelToken::new(),
+            &|_, _| {},
+        )
+        .await
+        .expect("digest 匹配应成功");
+
+        server.await.unwrap();
+        assert_eq!(path, dest);
+    }
+
+    #[tokio::test]
+    async fn sha256_mismatch_removes_file() {
+        let (url, server) = serve_once("200 OK", b"hello-world").await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pkg.zip");
+        let wrong = format!("sha256:{}", "0".repeat(64));
+
+        let err = download_to_file(
+            &reqwest::Client::new(),
+            DownloadRequest {
+                url: &url,
+                expected_size: 11,
+                dest: dest.clone(),
+                expected_sha256: Some(&wrong),
+            },
+            &CancelToken::new(),
+            &|_, _| {},
+        )
+        .await
+        .expect_err("digest 不符应失败");
+
+        server.await.unwrap();
+        assert!(err.to_string().contains("SHA-256"));
         assert!(!dest.exists());
     }
 }

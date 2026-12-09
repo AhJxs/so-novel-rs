@@ -18,6 +18,8 @@ pub struct ConfigPaths {
     /// 自更新暂存目录 `~/.sonovel/updates/`：下载的发布包与解出的新主程序，
     /// 安装完成（或每次启动）后清理。
     pub updates_dir: PathBuf,
+    /// 日志目录 `~/.sonovel/logs/`：按天滚动，保留最近 7 份。
+    pub logs_dir: PathBuf,
 }
 
 impl ConfigPaths {
@@ -32,6 +34,7 @@ impl ConfigPaths {
             rules_dir: base.join("rules"),
             state_dir: base.join("state"),
             updates_dir: base.join("updates"),
+            logs_dir: base.join("logs"),
         }
     }
 }

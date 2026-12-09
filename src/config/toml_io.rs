@@ -5,7 +5,7 @@
 //! 整数字段一律用**键缺失**（`Option`）表示，不写哨兵值 —— `source-id` / `search-limit` /
 //! `concurrency` 不写即视为未指定。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -270,14 +270,18 @@ pub fn load_config(path: &Path) -> Result<AppConfig> {
 ///
 /// # Errors
 ///
-/// 读旧文件 / 写新文件失败；旧 `config.toml` 解析失败时 fallback 用模板覆盖。
+/// 读旧文件 / 写新文件失败；旧 `config.toml` 存在但无法解析时**拒绝覆盖**。
 #[tracing::instrument(name = "config::save", skip_all, fields(path = %path.display()))]
 pub fn save_config(path: &Path, cfg: &AppConfig) -> Result<()> {
     let mut doc: DocumentMut = if path.exists() {
-        std::fs::read_to_string(path)
-            .with_context(|| format!("读取 {}", path.display()))?
-            .parse()
-            .unwrap_or_else(|_| defaults::default_template_doc())
+        let content =
+            std::fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
+        content.parse().map_err(|e| {
+            anyhow::anyhow!(
+                "解析 {} 失败，拒绝用默认模板覆盖原文件: {e}",
+                path.display()
+            )
+        })?
     } else {
         defaults::default_template_doc()
     };
@@ -479,4 +483,34 @@ pub fn save_config(path: &Path, cfg: &AppConfig) -> Result<()> {
     crate::db::write_atomically(path, doc.to_string().as_bytes())
         .with_context(|| format!("原子写入 {}", path.display()))?;
     Ok(())
+}
+
+/// 把无法解析的 `config.toml` 改名为同目录下的 `.corrupt-<unix>` 备份。
+///
+/// 用 rename 而不是 copy：备份成功后配置文件路径被释放，首次启动逻辑可以安全地
+/// 写出默认配置；原内容仍完整保存在备份里。备份失败时调用方必须进入只读模式。
+///
+/// # Errors
+///
+/// 重命名失败（权限 / 文件被占用）时返回对应的 IO 错误。
+pub fn backup_corrupt_config(path: &Path) -> std::io::Result<PathBuf> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+    let secs = crate::utils::time::now_unix_secs();
+    for suffix in 0u32.. {
+        let name = if suffix == 0 {
+            format!("{file_name}.corrupt-{secs}")
+        } else {
+            format!("{file_name}.corrupt-{secs}-{suffix}")
+        };
+        let candidate = path.with_file_name(name);
+        if candidate.exists() {
+            continue;
+        }
+        std::fs::rename(path, &candidate)?;
+        return Ok(candidate);
+    }
+    unreachable!("corrupt config backup suffix space exhausted")
 }

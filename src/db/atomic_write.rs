@@ -39,20 +39,30 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
         return Err(e);
     }
 
-    // rename 覆盖目标。Windows 上 `std::fs::rename` 不允许覆盖已存在的目标, 所以先
-    // remove 再 rename。两步不是严格原子, 但配合上面的 fsync, 断电最坏是"老文件还在"。
-    if path.exists()
-        && let Err(e) = std::fs::remove_file(path)
-    {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    // `std::fs::rename` 在 Unix 和 Windows（MoveFileExW + REPLACE_EXISTING）都会
+    // 原子替换已存在的目标。不要先 remove：那会在 rename 失败 / 进程被杀时
+    // 留下"旧文件已删、新文件未就位"的丢数据窗口。
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    sync_parent_dir(path);
     Ok(())
 }
+
+/// 尽力 fsync 父目录，让 rename 本身也持久化。失败不影响返回值。
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+const fn sync_parent_dir(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -106,5 +116,30 @@ mod tests {
             leftover.is_empty(),
             "tmp files should be cleaned, found: {leftover:?}"
         );
+    }
+
+    #[test]
+    fn write_atomically_keeps_existing_target_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // 目标是目录：rename 一定失败，原目录必须还在，临时文件不能残留。
+        let target = dir.path().join("data.json");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), b"old").unwrap();
+
+        let result = write_atomically(&target, b"new");
+
+        assert!(result.is_err(), "对目录的 rename 必须失败");
+        assert!(target.is_dir(), "失败时原目标不能被删除");
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"old");
+        let leftover: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(".data.json.tmp."))
+            })
+            .collect();
+        assert!(leftover.is_empty(), "失败路径必须清理临时文件");
     }
 }

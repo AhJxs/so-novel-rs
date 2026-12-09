@@ -31,6 +31,8 @@ pub struct ReleaseAsset {
     pub url: String,
     /// 字节数；GitHub 未提供时为 0（下载时退化为响应头 `Content-Length`）。
     pub size: u64,
+    /// GitHub 返回的摘要（当前为 `sha256:<hex>`）；旧 API / 旧数据可能缺失。
+    pub digest: Option<String>,
 }
 
 /// 最新 release：tag + 产物清单。
@@ -123,8 +125,9 @@ pub async fn check_latest_release(
                     resp.status()
                 )));
             }
-            match resp.text().await {
-                Ok(body) => {
+            match crate::http::read_body_limited(resp, 2 * 1024 * 1024).await {
+                Ok(bytes) => {
+                    let body = String::from_utf8_lossy(&bytes).into_owned();
                     // GitHub 返回压缩 JSON（无换行），必须用 serde 取字段；
                     // 按行匹配 pretty-print 格式会永远找不到 → 误报 "(empty result)"。
                     let release = parse_release(&body);
@@ -153,6 +156,8 @@ struct RawAsset {
     browser_download_url: String,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 /// 解析 `/releases/latest` 响应体；缺 `tag_name` 或不是合法 JSON 时返回 `None`。
@@ -167,6 +172,7 @@ fn parse_release(body: &str) -> Option<ReleaseInfo> {
                 name: a.name,
                 url: a.browser_download_url,
                 size: a.size,
+                digest: a.digest,
             })
             .collect(),
     })
@@ -237,7 +243,7 @@ mod tests {
     #[test]
     fn parse_release_from_actual_github_response() {
         // 真实 /releases/latest 响应结构（压缩格式，无换行），补一个 asset。
-        let body = r#"{"url":"https://api.github.com/repos/AhJxs/so-novel-rs/releases/341144353","html_url":"https://github.com/AhJxs/so-novel-rs/releases/tag/v0.2.3","id":341144353,"author":{"login":"github-actions[bot]","id":41898282},"node_id":"RE_kwDOS6YKu84UVXMh","tag_name":"v0.2.3","target_commitish":"master","name":"v0.2.3","draft":false,"immutable":false,"prerelease":false,"created_at":"2026-06-18T03:12:36Z","updated_at":"2026-06-18T03:28:50Z","published_at":"2026-06-18T03:28:50Z","assets":[{"url":"https://api.github.com/assets/1","id":1,"name":"so-novel-rs-0.2.3-windows-x86_64.zip","size":12345,"browser_download_url":"https://github.com/AhJxs/so-novel-rs/releases/download/v0.2.3/so-novel-rs-0.2.3-windows-x86_64.zip"}],"tarball_url":"x","zipball_url":"y","body":"x"}"#;
+        let body = r#"{"url":"https://api.github.com/repos/AhJxs/so-novel-rs/releases/341144353","html_url":"https://github.com/AhJxs/so-novel-rs/releases/tag/v0.2.3","id":341144353,"author":{"login":"github-actions[bot]","id":41898282},"node_id":"RE_kwDOS6YKu84UVXMh","tag_name":"v0.2.3","target_commitish":"master","name":"v0.2.3","draft":false,"immutable":false,"prerelease":false,"created_at":"2026-06-18T03:12:36Z","updated_at":"2026-06-18T03:28:50Z","published_at":"2026-06-18T03:28:50Z","assets":[{"url":"https://api.github.com/assets/1","id":1,"name":"so-novel-rs-0.2.3-windows-x86_64.zip","size":12345,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","browser_download_url":"https://github.com/AhJxs/so-novel-rs/releases/download/v0.2.3/so-novel-rs-0.2.3-windows-x86_64.zip"}],"tarball_url":"x","zipball_url":"y","body":"x"}"#;
         let release = parse_release(body).expect("应解析出 release");
         assert_eq!(release.tag, "v0.2.3");
         assert_eq!(release.assets.len(), 1);
@@ -246,6 +252,10 @@ mod tests {
             "so-novel-rs-0.2.3-windows-x86_64.zip"
         );
         assert_eq!(release.assets[0].size, 12345);
+        assert_eq!(
+            release.assets[0].digest.as_deref(),
+            Some("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
         assert_eq!(
             release.assets[0].url,
             "https://github.com/AhJxs/so-novel-rs/releases/download/v0.2.3/so-novel-rs-0.2.3-windows-x86_64.zip"

@@ -326,6 +326,7 @@ mod tests {
                 name: expected.clone(),
                 url: "https://example.com/pkg".into(),
                 size: 1,
+                digest: None,
             }],
         };
         let (tx, rx) = mpsc::unbounded_channel();

@@ -158,7 +158,10 @@ pub fn drain(model: &mut AppModel) -> bool {
                 t!("Toasts.update_new_version", ver = &latest).to_string(),
                 "https://github.com/AhJxs/so-novel-rs/releases/latest".to_string(),
             ),
-            Failed(err) => model.push_error(t!("Toasts.update_failed", err = &err).to_string()),
+            Failed(err) => {
+                tracing::warn!(error = %err, "检查更新失败");
+                model.push_error(t!("Toasts.update_failed").to_string());
+            }
         }
     }
 
@@ -173,7 +176,8 @@ pub fn drain(model: &mut AppModel) -> bool {
             Ready => model.push_success(t!("Toasts.update_download_ready").to_string()),
             Cancelled => model.push_info(t!("Toasts.update_download_cancelled").to_string()),
             DownloadFailed(err) => {
-                model.push_error(t!("Toasts.update_download_failed", err = &err).to_string());
+                tracing::warn!(error = %err, "下载更新失败");
+                model.push_error(t!("Toasts.update_download_failed").to_string());
             }
         }
         any = true;

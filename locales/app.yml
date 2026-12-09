@@ -325,9 +325,9 @@ Toasts:
     zh-CN: "新版本 %{ver} 可用"
     zh-TW: "新版本 %{ver} 可用"
   update_failed:
-    en: "Update check failed: %{err}"
-    zh-CN: "检查更新失败: %{err}"
-    zh-TW: "檢查更新失敗: %{err}"
+    en: "Update check failed, please try again later"
+    zh-CN: "检查更新失败，请稍后重试"
+    zh-TW: "檢查更新失敗，請稍後重試"
   update_download_ready:
     en: "New version downloaded — restart to apply"
     zh-CN: 新版本已下载，重启后生效
@@ -337,13 +337,13 @@ Toasts:
     zh-CN: 已取消下载更新
     zh-TW: 已取消下載更新
   update_download_failed:
-    en: "Update download failed: %{err}"
-    zh-CN: "下载更新失败: %{err}"
-    zh-TW: "下載更新失敗: %{err}"
+    en: "Update download failed, please try again"
+    zh-CN: "下载更新失败，请重试"
+    zh-TW: "下載更新失敗，請重試"
   update_install_failed:
-    en: "Failed to install update: %{err}"
-    zh-CN: "安装更新失败: %{err}"
-    zh-TW: "安裝更新失敗: %{err}"
+    en: "Failed to install update, please restart and try again"
+    zh-CN: "安装更新失败，请重启后重试"
+    zh-TW: "安裝更新失敗，請重啟後重試"
   update_not_ready:
     en: "Update is not ready yet, please download again"
     zh-CN: 更新尚未就绪，请重新下载
@@ -384,6 +384,14 @@ Toasts:
     zh-TW: '任務已不存在'
 
 App:
+  config_corrupt_backup:
+    en: "config.toml could not be parsed. The original was backed up to %{path}; defaults are used for this run."
+    zh-CN: "config.toml 解析失败，原文件已备份到 %{path}；本次运行使用默认配置。"
+    zh-TW: "config.toml 解析失敗，原檔案已備份到 %{path}；本次執行使用預設設定。"
+  config_corrupt_readonly:
+    en: "config.toml could not be parsed and the backup failed (%{err}). Settings will not be saved this run; the file is left untouched."
+    zh-CN: "config.toml 解析失败且备份失败（%{err}），本次运行不会保存设置，原文件保持不变。"
+    zh-TW: "config.toml 解析失敗且備份失敗（%{err}），本次執行不會儲存設定，原檔案保持不變。"
   title:
     en: So Novel
     zh-CN: So Novel
@@ -750,9 +758,9 @@ Settings:
     zh-CN: 重试下载
     zh-TW: 重試下載
   update_failed_text:
-    en: "Update failed: %{err}"
-    zh-CN: "更新失败: %{err}"
-    zh-TW: "更新失敗: %{err}"
+    en: "Update failed, please retry"
+    zh-CN: "更新失败，请重试"
+    zh-TW: "更新失敗，請重試"
   update_dialog:
     title:
       en: Restart to apply the update?

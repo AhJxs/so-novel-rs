@@ -15,6 +15,43 @@ use reqwest::header::{ACCEPT, COOKIE, REFERER, USER_AGENT};
 
 use crate::http::{encoding, url_join, user_agent};
 
+/// 单页 HTML / 章节正文的硬上限。正常章节远小于此值；超过基本是压缩炸弹或异常页面。
+pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// 封面 / 图片下载上限。
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// 流式读取响应体并在超过 `max_bytes` 时立即失败。
+///
+/// 不依赖 `Content-Length`（可能缺失或撒谎），每个 chunk 都检查累计大小。
+///
+/// # Errors
+///
+/// 读取失败、或响应体超过上限时返回错误。
+pub async fn read_body_limited(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        anyhow::bail!(
+            "响应体过大: Content-Length {} > {}",
+            resp.content_length().unwrap_or_default(),
+            max_bytes
+        );
+    }
+    let mut body = Vec::with_capacity(
+        resp.content_length()
+            .unwrap_or_default()
+            .min(max_bytes as u64) as usize,
+    );
+    while let Some(chunk) = resp.chunk().await.context("读取响应体失败")? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            anyhow::bail!("响应体超过 {max_bytes} 字节上限");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// 一次抓取的入参。
 pub struct FetchRequest<'request> {
     /// 目标地址。
@@ -119,8 +156,7 @@ pub async fn fetch(client: &Client, req: &FetchRequest<'_>) -> Result<FetchRespo
         .and_then(|v| v.to_str().ok())
         .map(std::string::ToString::to_string);
 
-    let bytes = resp
-        .bytes()
+    let bytes = read_body_limited(resp, MAX_BODY_BYTES)
         .await
         .with_context(|| format!("read body failed: {}", req.url))?;
 
@@ -221,6 +257,11 @@ pub async fn fetch_with_cf_fallback(
             }
             None => Err(CfFallbackError::Cloudflare(resp.final_url)),
         }
+    } else if !(200..=299).contains(&resp.status) {
+        Err(CfFallbackError::Http(format!(
+            "HTTP {} for {}",
+            resp.status, resp.final_url
+        )))
     } else {
         Ok(resp.html)
     }

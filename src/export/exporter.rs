@@ -8,6 +8,7 @@
 //!
 //! 本层只做**同步**文件 IO；网络下载（如 EPUB 封面字节）由调用方或 epub.rs 自己处理。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -188,13 +189,7 @@ pub fn sort_chapter_files(dir: &Path) -> Result<Vec<PathBuf>, ExportError> {
         .filter(|p| p.is_file())
         .collect();
 
-    files.sort_by_key(|p| {
-        p.file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.split('_').next())
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(u32::MAX)
-    });
+    files.sort_by_key(|p| chapter_order_from_path(p).unwrap_or(u32::MAX));
     Ok(files)
 }
 
@@ -211,17 +206,81 @@ pub fn load_chapter_files(
     dir: &Path,
     format: ExportFormat,
 ) -> Result<Vec<RenderedChapter>, ExportError> {
-    let files = sort_chapter_files(dir)?;
-    let mut chapters = Vec::new();
-    for path in files {
+    load_chapter_files_impl(dir, format, None)
+}
+
+/// 只读取 `expected_orders` 里的章节，并保留文件名里的真实 `order`。
+///
+/// 同一 `order` 有多个文件时取修改时间最新的一个：站点改标题后重下会留下
+/// `001_旧标题` / `001_新标题`，按目录顺序读取会把两章都导出。
+///
+/// # Errors
+///
+/// 目录不可读、章节文件读取失败或没有任何匹配章节时返回 [`ExportError`]。
+pub fn load_chapter_files_filtered(
+    dir: &Path,
+    format: ExportFormat,
+    expected_orders: &[u32],
+) -> Result<Vec<RenderedChapter>, ExportError> {
+    let expected: std::collections::HashSet<u32> = expected_orders.iter().copied().collect();
+    load_chapter_files_impl(dir, format, Some(&expected))
+}
+
+fn load_chapter_files_impl(
+    dir: &Path,
+    format: ExportFormat,
+    expected: Option<&std::collections::HashSet<u32>>,
+) -> Result<Vec<RenderedChapter>, ExportError> {
+    // order -> (mtime, path)。目录可能被上一次任务污染，先按 order 去重再读。
+    let mut latest: HashMap<u32, (std::time::SystemTime, PathBuf)> = HashMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() || !has_format_ext(&path, format) {
+            continue;
+        }
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if name.starts_with("0_") || !has_format_ext(&path, format) {
+        if name.starts_with("0_") {
             continue;
         }
+        let Some(order) = chapter_order_from_path(&path) else {
+            continue;
+        };
+        if expected.is_some_and(|set| !set.contains(&order)) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        match latest.get_mut(&order) {
+            Some((old_mtime, old_path)) => {
+                // mtime 相同（粗粒度文件系统）时用路径做确定性兜底。
+                if (mtime, &path) > (*old_mtime, old_path) {
+                    *old_mtime = mtime;
+                    *old_path = path;
+                }
+            }
+            None => {
+                latest.insert(order, (mtime, path));
+            }
+        }
+    }
+
+    let mut ordered: Vec<(u32, PathBuf)> = latest
+        .into_iter()
+        .map(|(order, (_, path))| (order, path))
+        .collect();
+    ordered.sort_by_key(|(order, _)| *order);
+
+    let mut chapters = Vec::with_capacity(ordered.len());
+    for (order, path) in ordered {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
         let body = std::fs::read_to_string(&path)?;
-        let order = (chapters.len() + 1) as u32;
         let mut title = match format {
             ExportFormat::Html | ExportFormat::Pdf => extract_body_title(&body).unwrap_or_default(),
             ExportFormat::Txt | ExportFormat::Markdown | ExportFormat::Epub => String::new(),
@@ -238,6 +297,13 @@ pub fn load_chapter_files(
         return Err(ExportError::NoChapters);
     }
     Ok(chapters)
+}
+
+fn chapter_order_from_path(path: &Path) -> Option<u32> {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.split('_').next())
+        .and_then(|s| s.parse::<u32>().ok())
 }
 
 fn has_format_ext(path: &Path, format: ExportFormat) -> bool {
@@ -405,6 +471,39 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let result = load_chapter_files(tmp.path(), ExportFormat::Txt);
         assert!(matches!(result, Err(ExportError::NoChapters)));
+    }
+
+    #[test]
+    fn filtered_load_keeps_real_orders_and_newest_duplicate() {
+        use std::time::{Duration, SystemTime};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = dir.join("001_旧标题.txt");
+        let new = dir.join("001_新标题.txt");
+        std::fs::write(&old, "旧正文").unwrap();
+        std::fs::write(&new, "新正文").unwrap();
+        let old_file = std::fs::OpenOptions::new().write(true).open(&old).unwrap();
+        old_file
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        std::fs::write(dir.join("002_第二章.txt"), "第二章正文").unwrap();
+        std::fs::write(dir.join("003_第三章.txt"), "第三章正文").unwrap();
+
+        let chapters = load_chapter_files_filtered(dir, ExportFormat::Txt, &[1, 3]).unwrap();
+
+        assert_eq!(chapters.len(), 2, "只应导出请求的 order");
+        assert_eq!(
+            chapters[0].order, 1,
+            "order 必须来自文件名，不能按读取顺序重排"
+        );
+        assert_eq!(
+            chapters[0].title, "新标题",
+            "同 order 应取 mtime 最新的文件"
+        );
+        assert_eq!(chapters[0].body, "新正文");
+        assert_eq!(chapters[1].order, 3);
+        assert_eq!(chapters[1].body, "第三章正文");
     }
 
     #[test]

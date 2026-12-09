@@ -7,6 +7,8 @@
 use anyhow::Result;
 
 fn main() -> Result<()> {
-    so_novel_rs::logger::init();
+    // guard 必须活到进程结束，否则非阻塞日志队列的尾部可能丢失。
+    let _log_guard = so_novel_rs::logger::init();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "so-novel-rs starting");
     so_novel_rs::desktop::run()
 }

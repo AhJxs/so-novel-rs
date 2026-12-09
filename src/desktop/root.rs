@@ -130,6 +130,13 @@ impl RootView {
         })
         .detach();
 
+        // 启动期（开窗前）入队的事件没有 observer 可触发：这里补一次排空，
+        // 否则配置损坏 / 运行数据损坏的提示永远不展示。
+        let pending = model.update(cx, |m, _cx| std::mem::take(&mut m.pending_ui_events));
+        for ev in pending {
+            window.push_notification(ui_event_to_notification(ev), cx);
+        }
+
         Self {
             model,
             current_page: NavPage::default(),

@@ -9,9 +9,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use reqwest::Client;
 
-use crate::config::AppConfig;
 #[cfg(test)]
-use crate::config::{ProxyConfig, ProxyMode};
+use crate::config::ProxyConfig;
+use crate::config::{AppConfig, ProxyMode};
 use crate::http::system_proxy;
 
 /// 控制 client 行为的小参数。`unsafe_ssl` 用于关闭 SSL 校验的老书源
@@ -50,8 +50,26 @@ pub fn build_async_client(cfg: &AppConfig, opts: &ClientOptions) -> Result<Clien
     // 三态模式在 `resolve_proxy_url` 里展开：`None` = 直连，所以这里不需要 match。
     // 手动模式 host 为空、或系统模式探测不到代理，都返回 `None`（静默直连，不阻断 client 构造）。
     if let Some(proxy_url) = system_proxy::resolve_proxy_url(&cfg.proxy) {
+        let mut bypass = if matches!(cfg.proxy.proxy_mode, ProxyMode::System) {
+            system_proxy::detect_bypass().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        // cf-bypass 走 127.0.0.1，局域网书源也不该被系统代理劫持。
+        for host in ["127.0.0.1", "localhost", "::1"] {
+            if !bypass.is_empty() {
+                bypass.push(',');
+            }
+            bypass.push_str(host);
+        }
         let proxy = reqwest::Proxy::all(&proxy_url)
-            .with_context(|| format!("invalid proxy URL: {proxy_url}"))?;
+            .with_context(|| {
+                format!(
+                    "invalid proxy URL: {}",
+                    system_proxy::redact_url(&proxy_url)
+                )
+            })?
+            .no_proxy(reqwest::NoProxy::from_string(&bypass));
         builder = builder.proxy(proxy);
     }
 

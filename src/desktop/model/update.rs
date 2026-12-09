@@ -28,7 +28,8 @@ impl AppModel {
             &self.wakeup,
             &mut self.update_state,
         ) {
-            self.push_error(e.to_string());
+            tracing::warn!(error = %e, "启动更新下载失败");
+            self.push_error(rust_i18n::t!("Toasts.update_download_failed").to_string());
         }
     }
 
@@ -49,7 +50,8 @@ impl AppModel {
 
     /// 安装失败：记录状态并提示，应用保持运行、旧版本不受影响。
     pub fn fail_update_install(&mut self, err: &str) {
+        tracing::warn!(error = %err, "安装更新失败");
         self.update_state.download.phase = DownloadPhase::Failed(err.to_string());
-        self.push_error(rust_i18n::t!("Toasts.update_install_failed", err = err).to_string());
+        self.push_error(rust_i18n::t!("Toasts.update_install_failed").to_string());
     }
 }

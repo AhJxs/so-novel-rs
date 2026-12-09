@@ -14,7 +14,7 @@ mod toml_io;
 mod types;
 
 pub use paths::ConfigPaths;
-pub use toml_io::{load_config, save_config};
+pub use toml_io::{backup_corrupt_config, load_config, save_config};
 pub use types::{
     AppConfig, ConfigError, CookieConfig, CrawlConfig, DownloadConfig, ExportFormat, FONT_SIZE_MAX,
     FONT_SIZE_MIN, GlobalConfig, LangType, Language, ParseConfigValueError, ProxyConfig, ProxyMode,

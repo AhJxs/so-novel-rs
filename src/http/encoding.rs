@@ -37,7 +37,11 @@ pub fn decode_response_bytes(bytes: &[u8], content_type: Option<&str>) -> String
         && let Some(enc) = Encoding::for_label(charset.as_bytes())
     {
         let (cow, _, _) = enc.decode(bytes);
-        return cow.into_owned();
+        // 声明编码经常是错的（典型：GBK 页面在头里写 UTF-8）。如果解得满是替换符，
+        // 说明声明不可信，继续走 meta / chardetng 兜底，而不是把乱码直接交给解析器。
+        if !cow.contains('\u{FFFD}') {
+            return cow.into_owned();
+        }
     }
 
     // 只在前 4 KB 里搜，足够覆盖 <head>，也避免在大正文上跑正则。
@@ -51,7 +55,9 @@ pub fn decode_response_bytes(bytes: &[u8], content_type: Option<&str>) -> String
         let label = cap.get(1).or_else(|| cap.get(2)).map_or("", |m| m.as_str());
         if let Some(enc) = Encoding::for_label(label.as_bytes()) {
             let (cow, _, _) = enc.decode(bytes);
-            return cow.into_owned();
+            if !cow.contains('\u{FFFD}') {
+                return cow.into_owned();
+            }
         }
     }
 
@@ -124,6 +130,14 @@ mod tests {
         buf.extend_from_slice(b"</body></html>");
         let s = decode_response_bytes(&buf, None);
         assert!(s.contains("中文"));
+    }
+
+    #[test]
+    fn declared_utf8_but_gbk_body_falls_back() {
+        // 头部谎称 UTF-8，body 实际是 GBK——解码出现替换符后应继续探测。
+        let gbk_bytes = [0xd6, 0xd0, 0xce, 0xc4];
+        let s = decode_response_bytes(&gbk_bytes, Some("text/html; charset=utf-8"));
+        assert_eq!(s, "中文");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! 关于页（`Settings` 左侧 sidebar 第 4 项）：版本 / 检查更新与自更新 / 项目主页。
 //!
 //! 「检查更新」一个 item 承载完整状态机：`Idle`（检查 / 下载）、`Downloading`（进度 + 取消）、
-//! `Ready`（重启确认）、`Installing`、`Failed`（错误 + 重试）。状态都在 `AppModel::update_state`，
+//! `Ready`（重启确认）、`Installing`、`Failed`（固定提示 + 重试）。状态都在 `AppModel::update_state`，
 //! 这里只读 + 派发动作，离开设置页下载也会继续。
 
 use gpui_kit::component::button::Button;
@@ -152,7 +152,7 @@ fn render_update_row(
                 .disabled(true)
                 .into_any_element();
         }
-        DownloadPhase::Failed(err) => {
+        DownloadPhase::Failed(_) => {
             let m_retry = m.clone();
             return div()
                 .flex()
@@ -162,7 +162,7 @@ fn render_update_row(
                     div()
                         .text_xs()
                         .text_color(cx.theme().danger)
-                        .child(t!("Settings.update_failed_text", err = &err).to_string()),
+                        .child(t!("Settings.update_failed_text").to_string()),
                 )
                 .child(download_button(m_retry, &version, true))
                 .into_any_element();

@@ -31,7 +31,14 @@ pub(super) async fn fetch_paginated_content(
     let mut pages = 0usize;
     let started = Instant::now();
 
-    for _ in 0..50 {
+    let mut visited = std::collections::HashSet::new();
+    let mut stopped = false;
+    for _ in 0..MAX_PAGES {
+        if !visited.insert(current_url.clone()) {
+            tracing::warn!(url = %current_url, "分页 URL 重复出现，停止抓取以避免死循环");
+            stopped = true;
+            break;
+        }
         let html =
             fetch_with_cf_fallback(client, &current_url, chapter_rule.timeout, cf_bypass_base)
                 .await?;
@@ -75,9 +82,20 @@ pub(super) async fn fetch_paginated_content(
         pages += 1;
 
         match next_step {
-            NextStep::Stop => break,
+            NextStep::Stop => {
+                stopped = true;
+                break;
+            }
             NextStep::Goto(next_url) => current_url = next_url,
         }
+    }
+
+    if !stopped {
+        tracing::warn!(
+            pages = pages,
+            limit = MAX_PAGES,
+            "分页抓取达到上限，正文可能不完整"
+        );
     }
 
     tracing::debug!(
@@ -164,7 +182,11 @@ fn compile_static_re(pattern: &'static str) -> Regex {
     }
 }
 
-static PAGINATION_URL_RE: LazyLock<Regex> = LazyLock::new(|| compile_static_re(r".*[-_]\d\.html"));
+/// 防御性上限：单章超过 50 页基本是反爬死循环。
+const MAX_PAGES: usize = 50;
+
+static PAGINATION_URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| compile_static_re(r"(?i)[-_]\d+\.(?:html?|shtml)(?:[?#].*)?$"));
 static NEXT_CHAPTER_TEXT_RE: LazyLock<Regex> =
     LazyLock::new(|| compile_static_re(r"(下一章|没有了|>>|书末页)"));
 
@@ -216,6 +238,14 @@ mod tests {
         let chapter_rule = rule_22biqu_chapter().chapter.unwrap();
         let candidate = Some("https://demo.test/c_2.html");
         assert!(!is_last_page(candidate, &[], &chapter_rule));
+    }
+
+    #[test]
+    fn pagination_url_accepts_multi_digit_and_shtml() {
+        assert!(PAGINATION_URL_RE.is_match("https://demo.test/c_12.html"));
+        assert!(PAGINATION_URL_RE.is_match("https://demo.test/c-2.shtml"));
+        assert!(PAGINATION_URL_RE.is_match("https://demo.test/c_3.htm"));
+        assert!(PAGINATION_URL_RE.is_match("https://demo.test/n_2.html?x=1"));
     }
 
     #[test]

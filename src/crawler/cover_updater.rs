@@ -300,13 +300,17 @@ async fn measure_resolution(client: &Client, url: &str) -> Option<u64> {
         .send()
         .await
         .ok()?;
-    let bytes = resp.bytes().await.ok()?;
-    let img = ImageReader::new(Cursor::new(bytes.as_ref()))
-        .with_guessed_format()
-        .ok()?
-        .decode()
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = crate::http::read_body_limited(resp, crate::http::MAX_IMAGE_BYTES)
+        .await
         .ok()?;
-    Some((img.width() as u64) * (img.height() as u64))
+    let img = ImageReader::new(Cursor::new(bytes.as_slice()))
+        .with_guessed_format()
+        .ok()?;
+    let (width, height) = img.into_dimensions().ok()?;
+    Some(u64::from(width) * u64::from(height))
 }
 
 #[cfg(test)]

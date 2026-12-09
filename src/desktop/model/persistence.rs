@@ -39,6 +39,15 @@ impl AppModel {
     /// 落盘由 `RootView::flush_before_quit` 负责;
     /// 其余 setter（开关、主题选择等）低频且语义明确, 改完立即调本方法。
     pub fn persist_settings(&mut self) {
+        if self.config_readonly {
+            if !self.config_readonly_warned {
+                self.config_readonly_warned = true;
+                tracing::warn!(
+                    "config.toml 加载失败且备份失败，本次运行不保存设置（原文件保持不变）"
+                );
+            }
+            return;
+        }
         if let Err(e) = crate::desktop::model::ops::settings::persist_settings(
             &self.config,
             &self.paths.config_file,

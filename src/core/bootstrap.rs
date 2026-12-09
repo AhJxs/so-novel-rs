@@ -23,6 +23,10 @@ pub struct AppContext {
     pub rules: Vec<Arc<Rule>>,
     /// 供各处复用的共享 HTTP 客户端。
     pub http: HttpClients,
+    /// 配置损坏 / 备份失败等启动期提示；UI 启动后应展示一次。
+    pub config_warning: Option<String>,
+    /// 配置损坏且备份失败：本次运行拒绝写 `config.toml`。
+    pub config_readonly: bool,
 }
 
 /// 启动期"凑齐所有公共资源"的统一入口。**不**返回 `Result`。
@@ -37,13 +41,46 @@ pub struct AppContext {
 /// 不会 panic：所有失败路径都 swallow 走兜底。
 pub fn load_context(paths: ConfigPaths, sources_config: SourcesConfig) -> AppContext {
     // config.toml
-    let (config, config_err) = match crate::config::load_config(&paths.config_file) {
-        Ok(c) => (c, None),
-        Err(e) => {
-            tracing::warn!("config load failed: {e:#}");
-            (AppConfig::default(), Some(format!("{e:#}")))
-        }
-    };
+    let (config, config_warning, config_readonly) =
+        match crate::config::load_config(&paths.config_file) {
+            Ok(c) => (c, None, false),
+            Err(e) => {
+                tracing::warn!("config load failed: {e:#}");
+                match crate::config::backup_corrupt_config(&paths.config_file) {
+                    Ok(backup) => {
+                        tracing::warn!(
+                            "config.toml 已备份到 {}，本次使用默认配置",
+                            backup.display()
+                        );
+                        (
+                            AppConfig::default(),
+                            Some(
+                                rust_i18n::t!(
+                                    "App.config_corrupt_backup",
+                                    path = backup.display().to_string()
+                                )
+                                .to_string(),
+                            ),
+                            false,
+                        )
+                    }
+                    Err(backup_error) => {
+                        tracing::error!("config.toml 备份失败，本次运行不保存设置: {backup_error}");
+                        (
+                            AppConfig::default(),
+                            Some(
+                                rust_i18n::t!(
+                                    "App.config_corrupt_readonly",
+                                    err = backup_error.to_string()
+                                )
+                                .to_string(),
+                            ),
+                            true,
+                        )
+                    }
+                }
+            }
+        };
     // 首次启动写出默认 config（让用户立刻能在项目根看到 config.toml 可编辑）
     if !paths.config_file.exists() {
         if let Err(e) = crate::config::save_config(&paths.config_file, &config) {
@@ -52,9 +89,6 @@ pub fn load_context(paths: ConfigPaths, sources_config: SourcesConfig) -> AppCon
             tracing::info!("首次启动：已生成 {}", paths.config_file.display());
         }
     }
-    // config_err 暂未暴露 —— desktop 之后如需在 UI 上提示，可加进 AppContext。
-    let _ = config_err;
-
     // 规则目录（首次启动时复制默认规则文件）
     if let Err(e) = init_rules_dir(&paths.rules_dir) {
         tracing::warn!("规则目录初始化失败: {e:#}");
@@ -91,5 +125,7 @@ pub fn load_context(paths: ConfigPaths, sources_config: SourcesConfig) -> AppCon
         sources_config,
         rules,
         http,
+        config_warning,
+        config_readonly,
     }
 }

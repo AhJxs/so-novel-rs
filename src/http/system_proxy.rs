@@ -10,6 +10,9 @@
 
 use crate::config::{ProxyConfig, ProxyMode};
 
+#[cfg(target_os = "windows")]
+const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
 /// 系统代理探测结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemProxy {
@@ -69,6 +72,68 @@ pub fn resolve_proxy_url(p: &ProxyConfig) -> Option<String> {
     }
 }
 
+/// 当前系统代理的 bypass 列表，已转成 reqwest `NoProxy` 可接受的逗号分隔格式。
+///
+/// Windows 读 `ProxyOverride`（`;` 分隔，`<local>` 表示局域网直连）；
+/// 其它平台读 `NO_PROXY` / `no_proxy`。
+#[must_use]
+pub fn detect_bypass() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(INTERNET_SETTINGS)
+            .ok()?;
+        let raw: String = key.get_value("ProxyOverride").ok()?;
+        normalize_bypass_list(&raw)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        ["NO_PROXY", "no_proxy"].iter().find_map(|key| {
+            let raw = std::env::var(key).ok()?;
+            normalize_bypass_list(&raw)
+        })
+    }
+}
+
+/// 把用户/系统格式的 bypass 串规范化成 `a.com,b.com`。
+///
+/// 丢掉 `<local>`；`*.example.com` 归一为 `example.com`（后缀匹配已覆盖子域）；
+/// reqwest 无法表达的 `10.*` 之类通配直接忽略。
+fn normalize_bypass_list(raw: &str) -> Option<String> {
+    let entries: Vec<String> = raw
+        .split([';', ','])
+        .filter_map(|entry| {
+            let entry = entry.trim();
+            if entry.is_empty() || entry.eq_ignore_ascii_case("<local>") {
+                return None;
+            }
+            let entry = entry.strip_prefix("*.").unwrap_or(entry);
+            if entry.contains('*') {
+                tracing::debug!(pattern = entry, "无法转换的代理 bypass 通配符，已忽略");
+                return None;
+            }
+            Some(entry.to_string())
+        })
+        .collect();
+    (!entries.is_empty()).then(|| entries.join(","))
+}
+
+/// 把 URL 里的 userinfo 替换成 `***`，避免代理凭据进日志/错误对话框。
+#[must_use]
+pub fn redact_url(url: &str) -> String {
+    let Some(sep) = url.find("://") else {
+        return url.to_string();
+    };
+    let (scheme, rest) = url.split_at(sep + 3);
+    rest.rfind('@').map_or_else(
+        || url.to_string(),
+        |at| format!("{scheme}***@{}", &rest[at + 1..]),
+    )
+}
+
 /// 手动模式：host 为空 → 直连。避免拼出 `http://:7890` 这种畸形 URL 让 client 构造失败。
 fn manual_url(p: &ProxyConfig) -> Option<String> {
     let host = p.proxy_host.trim();
@@ -88,8 +153,6 @@ fn manual_url(p: &ProxyConfig) -> Option<String> {
 fn detect_windows() -> SystemProxy {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
-
-    const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
     let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey(INTERNET_SETTINGS) {
         Ok(k) => k,
@@ -270,5 +333,29 @@ mod tests {
     #[test]
     fn resolve_manual_mode_with_blank_host_is_direct() {
         assert_eq!(resolve_proxy_url(&cfg(ProxyMode::Manual, "  ", 1080)), None);
+    }
+
+    #[test]
+    fn normalize_bypass_drops_local_and_wildcards() {
+        assert_eq!(
+            normalize_bypass_list("<local>;*.example.com; api.example.org ;10.*;"),
+            Some("example.com,api.example.org".to_string())
+        );
+        assert_eq!(normalize_bypass_list("<local>"), None);
+        assert_eq!(normalize_bypass_list("  "), None);
+    }
+
+    #[test]
+    fn redact_url_hides_userinfo() {
+        assert_eq!(
+            redact_url("http://user:pass@127.0.0.1:7890"),
+            "http://***@127.0.0.1:7890"
+        );
+        assert_eq!(
+            redact_url("socks5://token@proxy.local:1080"),
+            "socks5://***@proxy.local:1080"
+        );
+        assert_eq!(redact_url("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+        assert_eq!(redact_url("not a url"), "not a url");
     }
 }
